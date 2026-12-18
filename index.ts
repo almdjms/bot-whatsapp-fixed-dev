@@ -1,4 +1,4 @@
-// @ts-nocheck
+﻿// @ts-nocheck
 /* ============================================================
  * QUIET_LOGS_V1 - Solo logs esenciales
  * ============================================================ */
@@ -43,6 +43,8 @@ const __LOG_WHITELIST = [
   'HD-POOL',
   'HD FAST',
   'HD WORKER',
+  'HD-API',
+  '[AUTO-SAVE]',
 ];
 
 function __shouldLog(args) {
@@ -298,6 +300,8 @@ import { ensureDanbooruCredentials, getDanbooruCredentials } from './danbooru-au
 import { runModularCommand as __runModularCommand } from './commands/index.js';
 import { createHandleWork } from './commands/economia/work.js';
 import { RWP_COOLDOWN_MS } from './lib/cooldowns.js';
+import { installAutoTranslate } from './lib/auto-translate.js';
+import { Client } from '@gradio/client'; // HD_API_CASCADE_V1
 const YT_DLP_PATH = youtubeDl.constants.YOUTUBE_DL_PATH;
 const FFMPEG_PATH = ffmpegInstaller.path;
 const FFMPEG_DIRECTORY = path.dirname(FFMPEG_PATH);
@@ -447,8 +451,13 @@ async function __tryDirectEnhance(inputBuffer: Buffer, maxDimension: number): Pr
         withoutEnlargement: false,
         kernel: 'lanczos3'
       })
-      .sharpen({ sigma: 1.8, m1: 0, m2: 2.5, x1: 2, x2: 2 })
-      .jpeg({ quality: 94, mozjpeg: true, progressive: false })
+      .sharpen({ sigma: 2.0, m1: 0.5, m2: 3.0, x1: 2, x2: 2 })
+      .jpeg({
+    quality: 100,
+    mozjpeg: false,
+    progressive: false,
+    chromaSubsampling: '4:4:4'
+  })
       .toBuffer({ resolveWithObject: true });
 
     return {
@@ -463,15 +472,243 @@ async function __tryDirectEnhance(inputBuffer: Buffer, maxDimension: number): Pr
   }
 }
 
-async function prepareHdImage(inputBuffer: Buffer, maxDimension: number) {
-  const direct = await __tryDirectEnhance(inputBuffer, maxDimension);
-  if (direct) return direct;
-  return enhanceImageInWorker(inputBuffer, maxDimension);
+
+// ============================================================
+// HD_API_CASCADE_V1 — 2 APIs gratuitas en cascada
+// ============================================================
+
+async function uploadTempImage(buffer: Buffer): Promise<string | null> {
+  try {
+    const form = new FormData();
+    form.append('reqtype', 'fileupload');
+    form.append('fileToUpload', new Blob([buffer], { type: 'image/jpeg' }), 'img.jpg');
+    const res = await fetch('https://catbox.moe/user/api.php', {
+      method: 'POST', body: form, signal: AbortSignal.timeout(10000)
+    });
+    if (!res.ok) return null;
+    const text = (await res.text()).trim();
+    return text.startsWith('http') ? text : null;
+  } catch { return null; }
 }
 
-// HD8 usa 3840px (4K real) en vez de 7680px (tardaba horas)
-async function prepareHd8Image(inputBuffer: Buffer) {
-  return enhanceImageInWorker(inputBuffer, 3840);
+async function tryApi1Siputzx(inputBuffer: Buffer): Promise<Buffer | null> {
+  try {
+    const imageUrl = await uploadTempImage(inputBuffer);
+    if (!imageUrl) { console.error('[HD-API] catbox no aceptó la imagen'); return null; }
+    const res = await fetch(
+      `https://siputzx.my.id/api/ai/upscale?url=${encodeURIComponent(imageUrl)}`,
+      { signal: AbortSignal.timeout(15000) }
+    );
+    if (!res.ok) { console.error('[HD-API] siputzx respondió HTTP ' + res.status); return null; }
+    const out = Buffer.from(await res.arrayBuffer());
+    return out.length > 5000 ? out : null;
+  } catch (e) {
+    console.error('[HD-API] siputzx:', e?.message || e);
+    console.log('[HD-API] API 1 falló, intentando API 2...');
+    return null;
+  }
+}
+
+import Replicate from 'replicate';
+
+
+
+
+// KPOP_CARD_GENERATOR_V1
+
+
+
+
+
+
+async function tryApi2HuggingFace(inputBuffer: Buffer): Promise<Buffer | null> {
+  const tryHuggingFace = async (spaceName: string, paramName: string = 'img'): Promise<Buffer | null> => {
+    try {
+      console.log('[HD-IA] Conectando a Hugging Face (' + spaceName + ')...');
+      const client = await Client.connect(spaceName);
+      const blob = new Blob([inputBuffer], { type: 'image/jpeg' });
+      
+      const params: any = {};
+      params[paramName] = blob;
+      
+      const result: any = await client.predict('/predict', params);
+      const url = result?.data?.[0]?.url || result?.data?.[0];
+      
+      if (!url || typeof url !== 'string') return null;
+      
+      const res = await fetch(url, { signal: AbortSignal.timeout(25000) });
+      if (!res.ok) return null;
+      
+      const out = Buffer.from(await res.arrayBuffer());
+      
+      const sharpModule = (await import('sharp')).default;
+      await sharpModule(out).metadata();
+      
+      console.log('[HD-IA] Hugging Face (' + spaceName + ') exitoso!');
+      return out;
+    } catch (err: any) {
+      console.error('[HD-IA] Falló Hugging Face (' + spaceName + '):', err?.message || err);
+      return null;
+    }
+  };
+
+  // Intentar con Spaces que suelen estar activos
+  // 1. Un Space popular de upscaling (puede estar dormido, pero despierta)
+  let out = await tryHuggingFace('gokaygokay/Kolors-Image-Upscale', 'image');
+  if (out) return out;
+
+  // 2. Otro Space de Real-ESRGAN
+  out = await tryHuggingFace('prithivMLmods/Real-ESRGAN', 'image');
+  if (out) return out;
+
+  // 3. Respaldo final (el de siempre, por si acaso revive)
+  out = await tryHuggingFace('doevent/Face-Real-ESRGAN', 'img');
+  if (out) return out;
+
+  // ============================================================
+  // API 2: Siputzx (con más tiempo de espera)
+  // ============================================================
+  try {
+    console.log('[HD-IA] Intentando Siputzx...');
+    const form = new FormData();
+    form.append('reqtype', 'fileupload');
+    form.append('fileToUpload', new Blob([inputBuffer], { type: 'image/jpeg' }), 'img.jpg');
+    const catboxRes = await fetch('https://catbox.moe/user/api.php', { method: 'POST', body: form, signal: AbortSignal.timeout(10000) });
+    if (!catboxRes.ok) throw new Error('Catbox falló');
+    const catboxUrl = (await catboxRes.text()).trim();
+    if (!catboxUrl.startsWith('http')) throw new Error('Catbox URL inválida');
+
+    // Aumentamos el timeout a 30 segundos por si el servidor está lento
+    const sipRes = await fetch('https://api.siputzx.my.id/api/ai/upscale?url=' + encodeURIComponent(catboxUrl), { signal: AbortSignal.timeout(30000) });
+    if (!sipRes.ok) throw new Error('Siputzx HTTP ' + sipRes.status);
+    
+    const sipOut = Buffer.from(await sipRes.arrayBuffer());
+    const sharpModule = (await import('sharp')).default;
+    await sharpModule(sipOut).metadata();
+    
+    console.log('[HD-IA] Siputzx exitoso!');
+    return sipOut;
+  } catch (err: any) {
+    console.error('[HD-IA] Falló Siputzx:', err?.message || err);
+    return null;
+  }
+}
+
+// HD_ADAPTATIVO_V1
+async function __apiConLimite(inputBuffer, ms) {
+  let timer;
+  const limite = new Promise(r => { timer = setTimeout(() => r(null), ms); });
+  const apis = (async () =>
+    (await tryApi2HuggingFace(inputBuffer))
+  )().catch(() => null);
+  try { return await Promise.race([apis, limite]); }
+  finally { clearTimeout(timer); }
+}
+
+// HD_IA_LOCAL_V1: Real-ESRGAN en la carpeta ./realesrgan del proyecto
+async function __iaLocal(inputBuffer, lado) {
+  const fsp = (await import('fs')).promises;
+  const path = await import('path');
+  const os = await import('os');
+  const { execFile } = await import('child_process');
+  const sharp = (await import('sharp')).default;
+
+  const dir = path.resolve('realesrgan');
+  const exe = path.join(dir, 'realesrgan-ncnn-vulkan.exe');
+  // Las fotos grandes tardarían demasiado al ampliarlas 4x
+  if (lado > 1600) return null;
+
+  let tmp;
+  try {
+    await fsp.access(exe);
+    tmp = await fsp.mkdtemp(path.join(os.tmpdir(), 'hd-ia-'));
+    const entrada = path.join(tmp, 'in.png');
+    const salida = path.join(tmp, 'out.png');
+    await sharp(inputBuffer).rotate().png().toFile(entrada);
+    await new Promise((resolve, reject) => execFile(exe,
+      ['-i', entrada, '-o', salida, '-n', 'realesrgan-x4plus', '-t', '200'],
+      { cwd: dir, timeout: 60000, maxBuffer: 10 * 1024 * 1024, windowsHide: true },
+      err => err ? reject(err) : resolve()));
+    const out = await fsp.readFile(salida); const brillo = async img => Math.max(...(await sharp(img).stats()).channels.slice(0, 3).map(x => x.mean)); if (await brillo(out) < 3 && await brillo(entrada) > 10) throw new Error('la IA devolvio una imagen negra');
+    console.error('[HD-IA] Mejorada con Real-ESRGAN');
+    return out;
+  } catch (e) {
+    console.error('[HD-IA] No disponible, uso el respaldo:', e?.message || e);
+    return null;
+  } finally {
+    if (tmp) await fsp.rm(tmp, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+async function __renderHd(inputBuffer, maxDimension, apiMs) {
+  const sharp = (await import('sharp')).default;
+  const meta = await sharp(inputBuffer).metadata();
+  const girada = (meta.orientation || 1) >= 5;
+  const originalWidth = girada ? meta.height : meta.width;
+  const originalHeight = girada ? meta.width : meta.height;
+
+  // Fotos pequeñas: como máximo 4x (o 1920px), para no inflar de más
+  const lado = Math.max(originalWidth, originalHeight);
+  const objetivo = Math.min(maxDimension, Math.max(lado * 4, 1920));
+  const tamanos = [...new Set([objetivo, 2560, 2048].filter(t => t <= objetivo))];
+
+  const fuente = (await __iaLocal(inputBuffer, lado)) || (await __apiConLimite(inputBuffer, apiMs)) || inputBuffer;
+
+  let ultimoError;
+  for (const origen of [...new Set([fuente, inputBuffer])]) {
+    for (const t of tamanos) {
+      try {
+        const r = await sharp(origen)
+          .rotate()
+          .resize(t, t, { fit: 'inside', kernel: 'lanczos3' })
+          .sharpen({ sigma: 1.2 })
+          .jpeg({ quality: 93, chromaSubsampling: '4:4:4' })
+          .toBuffer({ resolveWithObject: true });
+        return {
+          buffer: r.data,
+          originalWidth,
+          originalHeight,
+          finalWidth: r.info.width,
+          finalHeight: r.info.height
+        };
+      } catch (e) {
+        ultimoError = e;
+        console.error('[HD] Falló a ' + t + 'px, pruebo otra opción:', e?.message || e);
+      }
+    }
+  }
+  throw ultimoError;
+}
+
+async function prepareHdImage(inputBuffer: Buffer, maxDimension: number) {
+  let enhancedBuffer: Buffer | null = null;
+  
+  // Intentar mejorar con la IA
+  try {
+    enhancedBuffer = await tryApi2HuggingFace(inputBuffer);
+  } catch (e) {
+    console.error('[HD-IA] Error crítico en la IA, usando respaldo local:', e?.message);
+  }
+
+  // Si la IA falló o devolvió null, usamos el buffer original
+  const sourceBuffer = enhancedBuffer || inputBuffer;
+  const targetDim = Math.max(maxDimension, 2560);
+
+  // Pasamos el buffer al pool de sharp (con manejo de errores para que no rompa)
+  try {
+    const direct = await __tryDirectEnhance(sourceBuffer, targetDim);
+    if (direct) return direct;
+    return await enhanceImageInWorker(sourceBuffer, targetDim);
+  } catch (sharpError) {
+    console.error('[HD-SHARP] Error procesando imagen:', sharpError?.message);
+    // Si el sharp también falla (porque el buffer original está corrupto), 
+    // lanzamos un error claro para que el handler lo muestre.
+    throw new Error('IMAGE_PROCESS_FAILED');
+  }
+}
+
+async function prepareHd8Image(inputBuffer) {
+  return __renderHd(inputBuffer, 3840, 40000);
 }
 
 
@@ -535,7 +772,6 @@ function getQuotedImageMessage(msg, jid, sender) {
 
   // DEBUG: dump completo con console.error (NO filtrado)
   try {
-    console.error('[HD-DEBUG] msg.message completo:');
     console.error(JSON.stringify(msg.message, null, 2).substring(0, 2000));
   } catch (e) { console.error('[HD-DEBUG] No se pudo dump:', e); }
 
@@ -631,56 +867,121 @@ function findImageInQuoted(obj, depth = 0) {
 }
 
 
-async function downloadQuotedImage(msg, jid, sender) {
-  const detected = getQuotedImageMessage(msg, jid, sender);
+async function downloadQuotedImage(msg, jid, sender, sock) {
+  // ===== DEBUG EXHAUSTIVO =====
 
-  if (!detected) {
+  const contextInfo =
+    msg.message?.extendedTextMessage?.contextInfo ||
+    msg.message?.imageMessage?.contextInfo ||
+    msg.message?.videoMessage?.contextInfo ||
+    msg.message?.documentMessage?.contextInfo;
+
+
+  // 1) Caso directo
+  if (msg.message?.imageMessage) {
+    console.error('[HD-CITE] Caso DIRECT');
+    const buffer = await downloadMediaMessage(msg, 'buffer', {});
+    if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
+      throw new Error('IMAGE_DOWNLOAD_FAILED');
+    }
+    return buffer;
+  }
+
+  // 2) Caso quoted
+  let quoted = contextInfo?.quotedMessage;
+
+  // 3) Intentar fetchMessage si no hay quoted
+  if (!quoted && contextInfo?.stanzaId) {
+    if (typeof sock?.fetchMessage === 'function') {
+      try {
+        const fetched = await sock.fetchMessage(jid, contextInfo.stanzaId, {
+          participant: contextInfo.participant
+        });
+        if (fetched) {
+        }
+        quoted = fetched?.message;
+      } catch (e) {
+      }
+    } else {
+    }
+  }
+
+  // 4) Fallback: loadMessages (deprecado pero puede funcionar)
+  if (!quoted && contextInfo?.stanzaId && typeof sock?.loadMessages === 'function') {
+    try {
+      const arr = await sock.loadMessages(jid, 10);
+      const found = arr?.find(m => m?.key?.id === contextInfo.stanzaId);
+      if (found) {
+        quoted = found.message;
+      }
+    } catch (e) {
+    }
+  }
+
+  if (!quoted) {
+    console.error('[HD-CITE] No quotedMessage disponible');
     throw new Error('NO_IMAGE_AVAILABLE');
   }
 
-  try {
-    let imageBuffer = null;
-
-    if (detected.type === 'direct') {
-      imageBuffer = await downloadMediaMessage(msg, 'buffer', {});
-    } else {
-      const reconstructedMsg = {
-        key: {
-          remoteJid: jid,
-          id: detected.quotedStanzaId || msg.key.id,
-          fromMe: false,
-          participant: detected.quotedParticipant || msg.key.participant
-        },
-        message: { imageMessage: detected.imageMessage },
-        messageTimestamp: msg.messageTimestamp
-      };
-      imageBuffer = await downloadMediaMessage(reconstructedMsg, 'buffer', {});
+  // 5) Desenvolver
+  let media = quoted;
+  let depth = 0;
+  while (media && depth < 6) {
+    depth++;
+    if (media.imageMessage) break;
+    if (media.documentMessage && /image/i.test(media.documentMessage.mimetype || '')) {
+      media = { imageMessage: media.documentMessage };
+      break;
     }
+    media =
+      media.ephemeralMessage?.message ||
+      media.viewOnceMessage?.message ||
+      media.viewOnceMessageV2?.message ||
+      media.viewOnceMessageV2Extension?.message ||
+      media.documentWithCaptionMessage?.message ||
+      media.editedMessage?.message;
+  }
 
-    if (!imageBuffer || !Buffer.isBuffer(imageBuffer) || imageBuffer.length === 0) {
+  if (!media?.imageMessage) {
+    console.error('[HD-CITE] quotedMessage NO contiene imageMessage');
+    throw new Error('NO_IMAGE_AVAILABLE');
+  }
+
+  console.error('[HD-CITE] Caso QUOTED: imagen encontrada');
+
+  // 6) Descargar
+  const quotedMsg = {
+    key: {
+      remoteJid: jid,
+      id: contextInfo?.stanzaId,
+      fromMe: false,
+      participant: contextInfo?.participant
+    },
+    message: { imageMessage: media.imageMessage },
+    messageTimestamp: msg.messageTimestamp
+  };
+
+  try {
+    const buffer = await downloadMediaMessage(quotedMsg, 'buffer', {}, {
+      reuploadRequest: sock?.updateMediaMessage
+    });
+    if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
       throw new Error('IMAGE_DOWNLOAD_FAILED');
     }
-
-    return imageBuffer;
-  } catch (error) {
-    console.error('[HD-DOWNLOAD] Error:', error?.message || error);
-
-    if (detected.type === 'quoted' && detected.imageMessage?.url) {
+    return buffer;
+  } catch (err) {
+    console.error('[HD-DOWNLOAD] Error:', err?.message || err);
+    if (media.imageMessage?.url) {
       try {
-        console.log('[HD-DOWNLOAD] Intentando descarga directa por URL...');
-        const response = await fetch(detected.imageMessage.url);
-        if (!response.ok) throw new Error('HTTP ' + response.status);
-        const ab = await response.arrayBuffer();
-        const buffer = Buffer.from(ab);
-        if (buffer.length > 0) {
-          console.log('[HD-DOWNLOAD] Descarga por URL exitosa');
-          return buffer;
-        }
+        console.log('[HD-DOWNLOAD] Fallback URL...');
+        const res = await fetch(media.imageMessage.url);
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const ab = await res.arrayBuffer();
+        return Buffer.from(ab);
       } catch (fbErr) {
         console.error('[HD-DOWNLOAD] Fallback falló:', fbErr?.message);
       }
     }
-
     throw new Error('IMAGE_DOWNLOAD_FAILED');
   }
 }
@@ -1343,6 +1644,272 @@ async function handleInfoData(sock, msg, sender) {
   );
 }
 
+
+/* ============================================================
+KPOP SHOP - CREAR SOBRE (ADD PACK)
+Solo el owner principal puede usarlo.
+============================================================ */
+
+/* ============================================================
+KPOP SHOP - AGREGAR CARTA CON IMAGEN (/addimgkpop)
+Solo el owner principal puede usarlo.
+============================================================ */
+
+async function handleResetKpop(sock, msg, sender) {
+  const jid = msg.key.remoteJid;
+  if (!isMainOwnerId(sender)) {
+    return sock.sendMessage(jid, { text: '❌ Solo el owner principal puede usar este comando.' }, { quoted: msg });
+  }
+  db.kpopCards = [];
+  db.kpopUsers = {};
+  saveDB();
+  return sock.sendMessage(jid, { 
+    text: '🗑️ *Base de datos de K-Pop reseteada.* Se han borrado todas las cartas y colecciones.' 
+  }, { quoted: msg });
+}
+
+
+/* ============================================================
+KPOP SHOP - ELIMINAR CARTA (/delk)
+Uso: /delk Nombre | Grupo | Rareza
+============================================================ */
+async function handleDelKpop(sock, msg, sender, args) {
+  const jid = msg.key.remoteJid;
+  if (!isMainOwnerId(sender) && !isSecondaryOwnerId(sender)) {
+    return sock.sendMessage(jid, { text: '❌ Solo el owner principal y los Staff (Sr. Owner) pueden usar este comando.' }, { quoted: msg });
+  }
+
+  const rawInput = args.join(' ');
+  const data = rawInput.split('|').map(x => x.trim());
+
+  if (data.length < 3) {
+    return sock.sendMessage(jid, {
+      text: '◈ Uso: /delk Nombre | Grupo | Rareza\n\n' +
+            'Ejemplo: /delk Minji | NewJeans | Común'
+    }, { quoted: msg });
+  }
+
+  const name = data[0].toLowerCase();
+  const group = data[1].toLowerCase();
+  let rarity = data[2].trim();
+
+  const rarityMap = {
+    'comun': 'Comun', 'común': 'Comun',
+    'rara': 'Rara', 'raro': 'Rara',
+    'holo': 'Holo',
+    'legendaria': 'Legendaria', 'legendario': 'Legendaria',
+    'prisma': 'Prisma',
+    'mítica': 'Mítica', 'mitica': 'Mítica',
+    'celestial': 'Celestial'
+  };
+  const normalizedRarity = rarityMap[rarity.toLowerCase()] || rarity;
+
+  db.kpopCards ??= [];
+  const cardsToDelete = db.kpopCards.filter(c => 
+    (c.name || '').toLowerCase() === name &&
+    (c.group || '').toLowerCase() === group &&
+    c.rarity === normalizedRarity
+  );
+
+  if (cardsToDelete.length === 0) {
+    return sock.sendMessage(jid, { text: '❌ No se encontró ninguna carta con esos datos.' }, { quoted: msg });
+  }
+
+  let deletedCount = 0;
+  const deletedIds = [];
+
+  for (const card of cardsToDelete) {
+    // 1. Borrar archivo de imagen
+    if (card.image && card.image.startsWith('file://')) {
+      try {
+        const localPath = decodeURIComponent(card.image.replace('file:///', '')).replace(/\//g, '\\');
+        if (fs.existsSync(localPath)) {
+          fs.unlinkSync(localPath);
+        }
+      } catch (e) {
+        console.error('[DELK] Error borrando imagen:', e?.message);
+      }
+    }
+
+    // 2. Quitar de la colección de todos los usuarios
+    if (db.kpopUsers) {
+      for (const user of Object.values(db.kpopUsers)) {
+        if (user.collection && user.collection[card.id]) {
+          delete user.collection[card.id];
+        }
+      }
+    }
+
+    deletedIds.push(card.id);
+    deletedCount++;
+  }
+
+  // 3. Quitar de la base de datos general
+  db.kpopCards = db.kpopCards.filter(c => !deletedIds.includes(c.id));
+
+  saveDB();
+
+  return sock.sendMessage(jid, {
+    text: `✅ Se eliminaron \`${deletedCount}\` carta(s) con éxito.\n\n` +
+          `🃏 *Nombre:* \`${data[0]}\`\n` +
+          `🎤 *Grupo:* \`${data[1]}\`\n` +
+          `✨ *Rareza:* \`${normalizedRarity}\`\n\n` +
+          `> Las imágenes y las colecciones de los usuarios fueron limpiadas.`
+  }, { quoted: msg });
+}
+
+async function handleAddImgKpop(sock, msg, sender, args) {
+  const jid = msg.key.remoteJid;
+  
+  // PERMITIR AL OWNER PRINCIPAL Y A LOS STAFF (SR. OWNER)
+  if (!isMainOwnerId(sender) && !isSecondaryOwnerId(sender)) {
+    return sock.sendMessage(jid, { text: '❌ Solo el owner principal y los Staff (Sr. Owner) pueden usar este comando.' }, { quoted: msg });
+  }
+
+  const rawInput = args.join(' ');
+  const data = rawInput.split('|').map(x => x.trim());
+
+  if (data.length < 4) {
+    return sock.sendMessage(jid, {
+      text: '◈ Uso: /addimgkpop Nombre | Grupo/Anime | Rareza | Precio\n\n' +
+            '⚠️ *IMPORTANTE:* Debes citar (responder) a la imagen de la carta.\n' +
+            'Ejemplo: (citando una foto) /addimgkpop Minji | NewJeans | Común | 23000\n' +
+            'Rarezas válidas: Común, Rara, Holo, Legendaria, Prisma, Mítica'
+    }, { quoted: msg });
+  }
+
+  const name = data[0];
+  const group = data[1];
+  let rarity = data[2].trim();
+  const price = Number(data[3].replace(/\./g, '').replace(/,/g, '')) || 500;
+
+  const rarityMap = {
+    'comun': 'Comun', 'común': 'Comun',
+    'rara': 'Rara', 'raro': 'Rara',
+    'holo': 'Holo',
+    'legendaria': 'Legendaria', 'legendario': 'Legendaria',
+    'prisma': 'Prisma',
+    'mítica': 'Mítica', 'mitica': 'Mítica',
+    'celestial': 'Celestial'
+  };
+
+  const normalizedRarity = rarityMap[rarity.toLowerCase()] || 'Comun';
+
+  const contextInfo = msg.message?.extendedTextMessage?.contextInfo;
+  if (!contextInfo || !contextInfo.quotedMessage) {
+    return sock.sendMessage(jid, { text: '⚠️ Debes *citar (responder)* a la imagen de la carta.' }, { quoted: msg });
+  }
+
+  const quoted = contextInfo.quotedMessage;
+  let media = quoted;
+  let depth = 0;
+  while (media && depth < 5) {
+    depth++;
+    if (media.imageMessage) break;
+    media = media.ephemeralMessage?.message || media.viewOnceMessage?.message || media.viewOnceMessageV2?.message;
+  }
+
+  if (!media?.imageMessage) {
+    return sock.sendMessage(jid, { text: '⚠️ El mensaje citado no contiene una imagen válida.' }, { quoted: msg });
+  }
+
+  const quotedMsg = {
+    key: { remoteJid: jid, id: contextInfo.stanzaId, participant: contextInfo.participant },
+    message: { imageMessage: media.imageMessage },
+    messageTimestamp: msg.messageTimestamp
+  };
+
+  const buffer = await downloadMediaMessage(quotedMsg, 'buffer', {}, { reuploadRequest: sock.updateMediaMessage });
+  if (!buffer || buffer.length === 0) {
+    return sock.sendMessage(jid, { text: '❌ No se pudo descargar la imagen.' }, { quoted: msg });
+  }
+
+  const cardId = 'card_' + Date.now() + '_' + normalizedRarity.toLowerCase();
+  const fileName = cardId + '.jpg';
+  const filePath = path.join(process.cwd(), 'kpop-cards', fileName);
+  
+  fs.writeFileSync(filePath, buffer);
+  const localUrl = 'file:///' + filePath.replace(/\\/g, '/');
+
+  db.kpopCards ??= [];
+  db.kpopCards.push({
+    id: cardId,
+    name: name,
+    group: group,
+    rarity: normalizedRarity,
+    price: price,
+    image: localUrl
+  });
+
+  saveDB();
+
+  return sock.sendMessage(jid, {
+    text: `✅ ¡Carta agregada exitosamente!\n\n` +
+          `🃏 *Personaje:* \`${name}\`\n` +
+          `🎤 *Grupo:* \`${group}\`\n` +
+          `✨ *Rareza:* \`${normalizedRarity}\`\n` +
+          `💰 *Precio:* \`${price.toLocaleString('es-ES')} kps\`\n\n` +
+          `> La imagen se guardó con la rareza y el precio indicados.`
+  }, { quoted: msg });
+}
+
+async function handleAddPack(sock, msg, sender, args) {
+  const jid = msg.key.remoteJid;
+
+  // ADD_PACK_SROWNER_V1: owner principal o secondary owner con rango Sr. Owner
+  let __addPackAllowed = isMainOwnerId(sender);
+  if (!__addPackAllowed && isSecondaryOwnerId(sender)) {
+    let __addPackRank = '';
+    try {
+      __addPackRank = typeof __getSecondaryRank === 'function' ? __getSecondaryRank(sender) : '';
+    } catch {}
+    const __addPackRankKey = (typeof __normalizeRankKey === 'function') ? __normalizeRankKey(__addPackRank) : String(__addPackRank || '').toLowerCase().replace(/[^a-z]/g, '');
+    if (__addPackRankKey === 'srowner') __addPackAllowed = true;
+  }
+  if (!__addPackAllowed) {
+    return sock.sendMessage(jid, {
+      text: '❌ Solo el owner principal puede usar este comando.'
+    }, { quoted: msg });
+  }
+
+  const rawInput = args.join(' ');
+  const data = rawInput.split('|').map(x => x.trim());
+
+  if (data.length < 2) {
+    return sock.sendMessage(jid, {
+      text: '◈ Uso: /addpack Nombre del sobre | Precio\n\n' +
+            'Ejemplo: /addpack Sobre Premium | 10000'
+    }, { quoted: msg });
+  }
+
+  const packName = data[0];
+  const packPrice = Number(data[1]);
+
+  if (isNaN(packPrice) || packPrice <= 0) {
+    return sock.sendMessage(jid, {
+      text: '❌ El precio debe ser un número mayor a 0.'
+    }, { quoted: msg });
+  }
+
+  db.kpopPacks ??= [];
+  const packId = 'pack_' + Date.now();
+  db.kpopPacks.push({
+    id: packId,
+    name: packName,
+    price: packPrice,
+    rarities: { comun: 70, rara: 25.5, holo: 4.5 }
+  });
+
+  saveDB();
+
+  return sock.sendMessage(jid, {
+    text: `✅ ¡Sobre creado exitosamente!\n\n` +
+          `📦 *Nombre:* \`${packName}\`\n` +
+          `💰 *Precio:* \`${packPrice.toLocaleString('es-ES')} kps\`\n\n` +
+          `> Usa /kpopshop para que los usuarios puedan comprarlo.`
+  }, { quoted: msg });
+}
+
 export async function handleDatos(sock, msg, jid, sender, isOwner) {
   if (!isOwner) {
     return sock.sendMessage(jid, {
@@ -1513,9 +2080,31 @@ for (const [lid, jid] of Object.entries(db.missionLidToJid)) {
 }
 
 // ============================================================
+// KPOP SHOP SYSTEM V1
+// ============================================================
+db.kpopUsers ??= {};
+db.kpopCards ??= [];
+
+
+// ============================================================
 // Sistema de cofres - Token de Fortnite
 // ============================================================
 db.tokenLuckMultiplier ??= 1;
+
+// ============================================================
+// KPOP SHOP SYSTEM V1 - Inicialización de DB
+// ============================================================
+db.kpopPacks ??= [
+  {
+    id: 'basic_pack',
+    name: 'Sobre Básico',
+    price: 5000,
+    rarities: { comun: 70, rara: 25.5, holo: 4.5 }
+  }
+];
+
+db.kpopCards ??= [];
+
 db.tokenGuaranteedUsers ??= [];
 db.tokenImageUrl ??= null;
 db.tokenImagePath ??= null;
@@ -3029,6 +3618,10 @@ function initUser(sender, pushName) {
       bpremiumUntil: 0,
       xpremium: false,
 
+      // KPOP SHOP SYSTEM V1 - Inicialización de Usuario
+      kps: 1000,
+      kpopCollection: {},
+
       waifu: {
         current: null,
         totalLove: 0,
@@ -3120,6 +3713,10 @@ if (typeof db.users[sender].harem100Reward !== 'boolean')
 
 if (typeof db.users[sender].fancyStyle !== 'number')
   db.users[sender].fancyStyle = 0;
+
+    // KPOP SHOP SYSTEM V1 - Reparación para usuarios existentes
+    if (typeof db.users[sender].kps !== 'number') db.users[sender].kps = 1000;
+    if (!db.users[sender].kpopCollection) db.users[sender].kpopCollection = {};
 
     if (!db.users[sender].waifu) {
       db.users[sender].waifu = {
@@ -9041,6 +9638,14 @@ function calcularProbabilidad(valor) {
 
 function getRandomCharacter(sender, groupId, excludedKeys = new Set(), pool = null) {
   const user = initUser(sender);
+  let best: any = null;
+  // XPLUCK_FIX_V1: la suerte del grupo (/xpluck) tambien aplica a /rw
+  const __userRolls = Number(user?.rwLuckMultiplier) >= 2 ? 2 : 1;
+  const __groupLuck = (typeof getGroupLuck === 'function')
+    ? Math.max(1, Math.floor(Number(getGroupLuck(groupId)) || 1))
+    : 1;
+  const __rolls = Math.max(__userRolls, __groupLuck);
+  for (let __r = 0; __r < __rolls; __r++) {
   let totalWeight = 0;
   let selected = null;
 
@@ -9060,7 +9665,10 @@ function getRandomCharacter(sender, groupId, excludedKeys = new Set(), pool = nu
     }
   }
 
-  return selected;
+  if (selected && (!best || (Number(selected.value) || 0) > (Number(best.value) || 0))) best = selected;
+  }
+
+  return best;
 }
   
 
@@ -11183,7 +11791,7 @@ export async function handleDanbooru(
   );
 
   const imgUrl =
-    await getDanbooruImage(personaje);
+    await getDanbooruImage(personaje, { allowExplicit: true });
 
   if (!imgUrl) {
     return sock.sendMessage(
@@ -11276,7 +11884,7 @@ export async function handleGelbooru(
   );
 
   const imageUrls =
-    await getGelbooruApiImageCandidates(query);
+    await getGelbooruApiImageCandidates(query, { allowExplicit: true });
 
   if (!imageUrls?.length) {
     return sock.sendMessage(
@@ -12662,6 +13270,34 @@ async function notifyEvents(sock, text, mentions = []) {
     text,
     mentions: mentions.filter(Boolean)
   });
+}
+
+
+// STAFF_FIRST_FAN_NOTIFY_V1 AVISOS_V2
+async function __notifyStaffFirstFan(sock, staffId, fanId, fanName) {
+  try {
+    const user = (id) => String(id || '').split('@')[0].split(':')[0];
+    const candidates = new Set();
+    if (db.eventsGroup) candidates.add(db.eventsGroup); // /events on
+    for (const [gid, g] of Object.entries(db.groups || {})) {
+      if (g && (g.events || g.eventsOn || g.events2)) candidates.add(gid); // /events2 on
+    }
+    console.log('[AVISOS-V2][FAN] staff=', staffId, 'fan=', fanId, 'grupos=', candidates.size);
+    for (const gid of candidates) {
+      try {
+        const meta = await sock.groupMetadata(gid);
+        const found = (meta.participants || []).find(p =>
+          [p.id, p.jid, p.lid, p.phoneNumber].some(x => x && user(x) === user(staffId)));
+        if (!found) continue;
+        const mentionId = found.id || staffId;
+        const text = '>\u2A4A< \u00A1 @' + user(mentionId) + ' tu primer fan !\n> *' + (fanName || user(fanId)) + '*';
+        await sock.sendMessage(gid, { text, mentions: [mentionId] });
+        console.log('[AVISOS-V2][FAN] aviso enviado a', gid);
+        return;
+      } catch (e) { console.log('[AVISOS-V2][FAN] error en grupo', gid, e?.message || e); }
+    }
+    console.log('[AVISOS-V2][FAN] el staff no esta en ningun grupo con events on');
+  } catch (e) { console.log('[AVISOS-V2][FAN] error:', e?.message || e); }
 }
 
 async function handleEvents(sock, msg, jid, sender, args) {
@@ -14488,7 +15124,7 @@ function buildRwCaption(character, estadoTxt, creatorName, sender) {
   return applyLangStyle(text, lang);
 }
 
-async function getDanbooruImageWithAuth(tag) {
+async function getDanbooruImageWithAuth(tag, opts?: { allowExplicit?: boolean }) {
   const creds = getDanbooruCredentials();
   if (!creds || !creds.login || !creds.api_key) return null;
   const t = String(tag || '').trim();
@@ -14501,7 +15137,14 @@ async function getDanbooruImageWithAuth(tag) {
     if (!Array.isArray(posts) || !posts.length) return null;
     const valid = posts.filter(p => p && p.file_url && !['mp4','webm'].includes(String(p.file_ext||'').toLowerCase()));
     if (!valid.length) return null;
-    const pick = valid[Math.floor(Math.random() * valid.length)];
+    const __safe = (opts && opts.allowExplicit)
+      ? valid
+      : valid.filter((p: any) => {
+          const r = String(p?.rating || '').toLowerCase().trim();
+          return r !== 'e' && r !== 'explicit';
+        });
+    if (!__safe.length) return null;
+    const pick = __safe[Math.floor(Math.random() * __safe.length)];
     return pick.large_file_url || pick.file_url;
   } catch (e) { return null; }
 }
@@ -14802,6 +15445,58 @@ async function handleDel(sock, msg) {
     const secondNumber = normalizeNumber(second);
     return !!firstNumber && firstNumber === secondNumber;
   };
+
+  // ===== PROTECCIÓN /del: solo owner principal o admin/superadmin del grupo =====
+  const senderId =
+    msg?.key?.participant ||
+    msg?.key?.remoteJid ||
+    "";
+
+  const ownerPrincipalJid = (() => {
+    try {
+      if (typeof __getOwnerPrincipalJid === "function") {
+        return __getOwnerPrincipalJid();
+      }
+    } catch {}
+    return (
+      (typeof db !== "undefined" && db && db.primaryOwner) ||
+      (typeof OWNER_NUMBER !== "undefined" ? OWNER_NUMBER : null)
+    );
+  })();
+
+  const senderIsOwner =
+    senderId === OWNER_NUMBER ||
+    (typeof db !== "undefined" && db && db.primaryOwner && senderId === db.primaryOwner) ||
+    (ownerPrincipalJid && sameUser(senderId, ownerPrincipalJid)) ||
+    (typeof isMainOwnerId === "function" && isMainOwnerId(senderId));
+
+  let senderIsGroupAdmin = false;
+  if (!senderIsOwner) {
+    try {
+      const metaPerm = await sock.groupMetadata(jid);
+      const senderParticipant = metaPerm.participants.find(p =>
+        sameUser(p.id, senderId) ||
+        (p.jid && sameUser(p.jid, senderId)) ||
+        (p.phoneNumber && sameUser(p.phoneNumber, senderId)) ||
+        (p.lid && sameUser(p.lid, senderId))
+      );
+      senderIsGroupAdmin =
+        senderParticipant?.admin === "admin" ||
+        senderParticipant?.admin === "superadmin" ||
+        senderParticipant?.admin === true;
+    } catch (error) {
+      console.error("[DEL] No se pudo verificar permisos del remitente:", error);
+    }
+  }
+
+  if (!senderIsOwner && !senderIsGroupAdmin) {
+    return sock.sendMessage(
+      jid,
+      { text: "❌ Solo administradores del grupo o el owner pueden usar /del." },
+      { quoted: msg }
+    );
+  }
+  // ===== FIN PROTECCIÓN /del =====
 
   const quotedParticipant =
     contextInfo.participant ||
@@ -15894,12 +16589,27 @@ export async function handleRwp(sock, msg, args, groupId, sender) {
 
     if (!imageData) {
       try {
-        await notifyEvents(
-          sock,
-          "\u274C Error de imagen (/rwp)\n\nPersonaje: " + target.name + "\nID: " + target.id + "\nSolicitado por: @" + String(sender).split("@")[0],
-          [sender]
-        );
-      } catch (e) {}
+        db.rwpFailed ??= {};
+        const __key = String(target.key || target.id || '');
+        if (__key) {
+          const __list = (db.rwpFailed[__key] || []).filter(f => !(f.sender === sender && f.groupId === groupId));
+          __list.push({
+            groupId, sender, name: target.name, at: Date.now(),
+            quoted: {
+              key: { remoteJid: msg.key.remoteJid, id: msg.key.id, fromMe: !!msg.key.fromMe, participant: msg.key.participant },
+              message: { conversation: '/rwp ' + charName }
+            }
+          });
+          db.rwpFailed[__key] = __list;
+          saveDB();
+          console.log('[RWP-FAIL-NEW][AVISOS-V2] key=', __key, 'sender=', sender, 'group=', groupId, 'total=', __list.length);
+        }
+      } catch (e) { console.log('[RWP-FAIL-NEW] error:', e?.message || e); }
+      notifyEvents(
+        sock,
+        "\u274C Error de imagen (/rwp)\n\nPersonaje: " + target.name + "\nID: " + target.id + "\nSolicitado por: @" + String(sender).split("@")[0],
+        [sender]
+      ).catch(() => {});
       return sock.sendMessage(jid, { text: t(sender, 'rwp.image_error', { id: target.id }) }, { quoted: msg });
     }
 
@@ -16349,7 +17059,7 @@ export async function handleClaim(sock, msg, groupId, sender) {
     );
   }
 
-  if (elapsed > 30000) {
+  if (elapsed > 40000) {
     economy.lastClaim = null;
     saveDB();
     return sock.sendMessage(
@@ -16361,6 +17071,20 @@ export async function handleClaim(sock, msg, groupId, sender) {
       },
       { quoted: msg }
     );
+  }
+
+  const isSteal = sender !== lc.invoker && elapsed >= 20000 && elapsed <= 40000;
+  let stealNotice = null;
+  if (isSteal) {
+    try {
+      const __victimId = lc.invoker;
+      const __victimName = db.users?.[__victimId]?.name || String(__victimId || '').split('@')[0] || 'Usuario';
+      const __thiefId = sender;
+      const __thiefName = db.users?.[__thiefId]?.name || String(__thiefId || '').split('@')[0] || 'Usuario';
+      stealNotice =
+        '⚔️ *ROBO DE PERSONAJE*\n' +
+        '> `' + __thiefName + '` robó a `' + lc.name + '` de `' + __victimName + '`';
+    } catch (e) {}
   }
 
   const character = characterKeyMap.get(lc.key);
@@ -16397,6 +17121,11 @@ export async function handleClaim(sock, msg, groupId, sender) {
     if (!claimed[character.id].includes(sender)) {
       claimed[character.id].push(sender);
       db.staffStats[character.creator].fans++;
+      console.log('[DIAG-FAN] reclamo fans++ staff=', character.creator, 'fans=', db.staffStats[character.creator].fans, 'fan=', sender);
+      if (db.staffStats[character.creator].fans === 1) {
+        const __fanName = (db.users?.[sender]?.name) || (db.users?.[sender]?.pushName) || (msg && msg.pushName) || String(sender).split('@')[0];
+        void __notifyStaffFirstFan(sock, character.creator, sender, __fanName);
+      }
     }
   }
 
@@ -16428,6 +17157,10 @@ export async function handleClaim(sock, msg, groupId, sender) {
   saveDB();
 
   // CLAIM_MSG_DEFAULT_V2: formato nuevo por defecto
+  if (stealNotice) {
+    try { await sock.sendMessage(jid, { text: stealNotice }, { quoted: msg }); } catch (e) {}
+  }
+
   let claimText =
     owner.claimMsg ||
     '✦ `$character` 𝘈𝘩𝘰𝘳𝘢 𝘦𝘴 𝘶𝘯𝘢 𝘤𝘰𝘭𝘭𝘦𝘤𝘪𝘰𝘯 𝘥𝘦 `$user`';
@@ -16487,6 +17220,11 @@ export async function handleVote(sock, msg, args, groupId, sender) {
     if (!claimed[char.id].includes(sender)) {
       claimed[char.id].push(sender);
       db.staffStats[char.creator].fans++;
+      console.log('[DIAG-FAN] vote fans++ staff=', char.creator, 'fans=', db.staffStats[char.creator].fans, 'fan=', sender);
+      if (db.staffStats[char.creator].fans === 1) {
+        const __fanName = db.users?.[sender]?.name || db.users?.[sender]?.pushName || msg?.pushName || String(sender).split('@')[0];
+        void __notifyStaffFirstFan(sock, char.creator, sender, __fanName);
+      }
     }
   }
   
@@ -19051,6 +19789,32 @@ export async function handleAddImg(sock, msg, args, jid, sender, isOwner, isMain
     }
   }
 
+  // RWP_NEW_V1 AVISOS_V2: avisar a quienes fallaron con este personaje
+  try {
+    const __key = String(character.key || character.id || '');
+    const __fails = db.rwpFailed?.[__key] || [];
+    console.log('[RWP-FIX-NEW][AVISOS-V2] key=', __key, 'added=', added, 'fails=', __fails.length);
+    if (added > 0 && __fails.length) {
+      const __pending = [];
+      for (const f of __fails) {
+        try {
+          const __quoted = f.quoted || f.quotedMsg;
+          await sock.sendMessage(
+            f.groupId,
+            { text: '\u2710 *El Staff arreglo el error intenta de nuevo.*\n> */rwp ' + character.name + '*' },
+            __quoted ? { quoted: __quoted } : undefined
+          );
+        } catch (e) {
+          __pending.push(f); // se reintenta en el proximo /addimg
+          console.log('[RWP-FIX-NEW] error avisando:', e?.message || e);
+        }
+      }
+      if (__pending.length) db.rwpFailed[__key] = __pending;
+      else delete db.rwpFailed[__key];
+      saveDB();
+    }
+  } catch (e) { console.log('[RWP-FIX-NEW] error:', e?.message || e); }
+
   const total = getCharacterImages(character.key).length;
 
   if (added === 0 && failed > 0) {
@@ -19087,10 +19851,8 @@ export async function handleAddImg(sock, msg, args, jid, sender, isOwner, isMain
       try {
         const __firstPath = path.join(GACHA_IMAGES, addedFiles[0]);
         const __firstBuf = imageCache.get(__firstPath) || fs.readFileSync(__firstPath);
-        await sock.sendMessage(jid, {
-          image: __firstBuf,
-          caption: __texto
-        }, { quoted: msg });
+        await sock.sendMessage(jid, { document: __firstBuf, mimetype: 'image/jpeg', fileName: 'imagen_4k_hd8.jpg', caption: __texto
+         }, { quoted: msg });
         return;
       } catch (e) {}
     }
@@ -19113,22 +19875,84 @@ export async function handleAddImg(sock, msg, args, jid, sender, isOwner, isMain
     try {
       const firstPath = path.join(GACHA_IMAGES, addedFiles[0]);
       const firstBuf = imageCache.get(firstPath) || fs.readFileSync(firstPath);
-      await sock.sendMessage(jid, {
-        image: firstBuf,
-        caption: texto
-      }, { quoted: msg });
+      await sock.sendMessage(jid, { document: firstBuf, mimetype: 'image/jpeg', fileName: 'imagen_4k_hd8.jpg', caption: texto
+       }, { quoted: msg });
       return;
     } catch (e) {}
   }
 
   return sock.sendMessage(jid, { text: texto }, { quoted: msg });
 }
-export async function handleWinfo(
-  sock,
-  msg,
-  query,
-  groupId
-) {
+
+// ============================================================
+// AUTO-SAVE CHARACTER IMAGE V1
+// Guarda imágenes locales automáticamente si no existen,
+// evita duplicados por hash y respeta el límite de 30.
+// ============================================================
+
+// ============================================================
+// AUTO-SAVE CHARACTER IMAGE V1
+// Guarda imágenes locales automáticamente si no existen,
+// evita duplicados por hash SHA-256 y respeta el límite de 30.
+// ============================================================
+async function autoSaveCharacterImage(charKey, imageBuffer) {
+  if (!Buffer.isBuffer(imageBuffer) || imageBuffer.length === 0) return false;
+  
+  const existingFiles = getCharacterImages(charKey);
+  if (existingFiles.length >= 30) {
+    return false; // Límite de 30 imágenes alcanzado
+  }
+
+  // Verificar duplicados por hash (primeros 16 caracteres)
+  const newHash = crypto.createHash('sha256').update(imageBuffer).digest('hex').slice(0, 16);
+  for (const file of existingFiles) {
+    const fullPath = path.join(GACHA_IMAGES, file);
+    try {
+      const buf = fs.readFileSync(fullPath);
+      const existingHash = crypto.createHash('sha256').update(buf).digest('hex').slice(0, 16);
+      if (existingHash === newHash) {
+        return false; // Imagen duplicada detectada
+      }
+    } catch (e) {}
+  }
+
+  // Guardar nueva imagen
+  try {
+    fs.mkdirSync(GACHA_IMAGES, { recursive: true });
+    const nextNum = existingFiles.length > 0 
+      ? Math.max(...existingFiles.map(f => {
+          const m = f.match(/_(\d+)\./);
+          return m ? parseInt(m[1]) : 0;
+        })) + 1 
+      : 1;
+    
+    const fileName = `${charKey}_${nextNum}.jpg`;
+    const filePath = path.join(GACHA_IMAGES, fileName);
+    // AUTO_SAVE_HD2: Mejorar la imagen antes de guardarla localmente
+    let finalBuffer = imageBuffer;
+    try {
+      console.log('[AUTO-SAVE] Mejorando imagen con HD2 antes de guardar...');
+      const hdResult = await prepareHdImage(imageBuffer, 3200);
+      if (hdResult && hdResult.buffer) {
+        finalBuffer = hdResult.buffer;
+        console.log('[AUTO-SAVE] Imagen mejorada: ' + hdResult.finalWidth + 'x' + hdResult.finalHeight);
+      }
+    } catch (hdErr) {
+      console.error('[AUTO-SAVE] HD2 falló, guardando original:', hdErr?.message || hdErr);
+    }
+
+    
+    fs.writeFileSync(filePath, imageBuffer);
+    imageCache.set(filePath, imageBuffer);
+    console.log(`[AUTO-SAVE] Imagen guardada localmente: ${fileName}`);
+    return true;
+  } catch (e) {
+    console.error(`[AUTO-SAVE] Error guardando imagen:`, e?.message || e);
+    return false;
+  }
+}
+
+export async function handleWinfo(sock, msg, query, groupId) {
   const sender = msg.key.participant || msg.key.remoteJid;
 
   // WINFO_NUMBER_FORMAT_V1
@@ -19142,6 +19966,7 @@ export async function handleWinfo(
     if (abs >= 1e6) return trimTrailing((n / 1e6).toFixed(2)) + 'M';
     return Math.floor(n).toLocaleString('en-US');
   };
+
   if (!query) {
     return sock.sendMessage(msg.key.remoteJid, { text: t(sender, 'winfo.usage') }, { quoted: msg });
   }
@@ -19150,6 +19975,7 @@ export async function handleWinfo(
   if (!char) {
     return sock.sendMessage(msg.key.remoteJid, { text: t(sender, 'winfo.not_found') }, { quoted: msg });
   }
+
   const owner = char.claimedBy?.[groupId]?.user || null;
   const estado = owner ? (db.users?.[owner]?.name || owner.split('@')[0]) : 'Libre';
   const creatorName = getCharacterCreatorName(char);
@@ -19158,13 +19984,19 @@ export async function handleWinfo(
     ? `\n◈ *Probabilidad* » \`1 en ${Number(char.displayOdds).toLocaleString('en-US')}\``
     : '';
   const isEN = getUserLanguage(sender) === 'EN';
+  
   // WINFO_DESIGN_V2
   const cap = isEN
     ? `\u2727 *Name* » \`${char.name}\`\n\u273F *Anime* » \`${char.anime}\`\n\uD83D\uDF1A *Gender* » \`${char.gender || 'Unknown'}\`\n\u265B *Status* » \`${estado}\`\n$ *Coinsg* » \`${__formatWinfoNumber(coinsg)} /hour\`\n\n\u2730 *Rarity* » \`${char.rarity || 'Common'}\`\n\u272F *Value* » \`${__formatWinfoNumber(char.value)}\`\n\u225B *Chance* » \`${calcularProbabilidad(Number(char.value) || 0).toFixed(2)}%\`\n> \u2605 *Creator* » \`${creatorName}\`${oddsLine}`
     : `\u2727 *Nombre* » \`${char.name}\`\n\u273F *Anime* » \`${char.anime}\`\n\uD83D\uDF1A *Género* » \`${char.gender || 'Desconocido'}\`\n\u265B *Estado* » \`${estado}\`\n$ *Coinsg* » \`${__formatWinfoNumber(coinsg)} /hora\`\n\n\u2730 *Rareza* » \`${char.rarity || 'Comun'}\`\n\u272F *Valor* » \`${__formatWinfoNumber(char.value)}\`\n\u225B *Chance* » \`${calcularProbabilidad(Number(char.value) || 0).toFixed(2)}%\`\n> \u2605 *Creador* » \`${creatorName}\`${oddsLine}`;
+
   try {
     const imageData = await getCharacterMedia(char);
-    if (imageData) {
+    if (imageData && imageData.image) {
+      // AUTO-SAVE: Si no tiene imágenes locales, guardar la obtenida
+      if (getCharacterImages(char.key).length === 0) {
+        await autoSaveCharacterImage(char.key, imageData.image);
+      }
       return sock.sendMessage(msg.key.remoteJid, { ...imageData, caption: cap }, { quoted: msg });
     }
   } catch (e) {
@@ -19866,70 +20698,40 @@ function fancyTestTag(text) {
   return [...normalized].map(ch => TESTTAG_FANCY_MAP[ch] || ch).join('');
 }
 
-export async function handleTestTag(
-  sock,
-  msg,
-  args
-){
+// Función auxiliar para formatear el género de forma legible
+function formatTestTagGender(gender) {
+  if (!gender) return 'Desconocido';
+  const g = String(gender).toLowerCase().trim();
+  if (g === 'mujer' || g === 'femenino' || g === 'female') return 'Mujer';
+  if (g === 'hombre' || g === 'masculino' || g === 'male') return 'Hombre';
+  if (g === 'femboy') return 'Femboy';
+  if (g === 'tomboy') return 'Tomboy';
+  if (g.includes('no binario') || g === 'non-binary') return 'No binario';
+  return gender; // Si ya está bien escrito o es otro, lo deja igual
+}
 
-  const query =
-    args.join(' ').trim();
-
-  if (!query){
-
-    return sock.sendMessage(
-      msg.key.remoteJid,
-      {
-        text:
-'вЧИ Uso:\n/testtag nombre\n/testtag id'
-      },
-      {
-        quoted: msg
-      }
-    );
-
+export async function handleTestTag(sock, msg, args) {
+  const query = args.join(' ').trim();
+  if (!query) {
+    return sock.sendMessage(msg.key.remoteJid, {
+      text: 'вЧИ Uso:\n/testtag nombre\n/testtag id'
+    }, { quoted: msg });
   }
 
-  // Primero buscar por ID exacto; despu√©s por nombre exacto.
-  const char =
-    charactersCache.find(
-      c => String(c.id) === query
-    ) ||
-    charactersCache.find(
-      c =>
-        String(c.name || '').toLowerCase() ===
-        query.toLowerCase()
-    );
+  // Primero buscar por ID exacto; después por nombre exacto.
+  const char = charactersCache.find(c => String(c.id) === query) ||
+               charactersCache.find(c => String(c.name || '').toLowerCase() === query.toLowerCase());
 
-  if (!char){
-
-    return sock.sendMessage(
-      msg.key.remoteJid,
-      {
-        text:
-        'вЧИ Personaje no encontrado.'
-      },
-      {
-        quoted: msg
-      }
-    );
-
+  if (!char) {
+    return sock.sendMessage(msg.key.remoteJid, {
+      text: 'вЧИ Personaje no encontrado.'
+    }, { quoted: msg });
   }
 
-  const creatorName =
-    getCharacterCreatorName(char);
+  const creatorName = getCharacterCreatorName(char);
 
-  // ============================================================
-  // TESTTAG_DATE_V1
-  // Fecha real de creación. Si no existe, "Desconocida".
-  // NUNCA usar new Date() como fallback.
-  // ============================================================
-  const __rawCreatedAt =
-    char.createdAt ||
-    char.mioCreatedAt ||
-    char.mioTagCreatedAt ||
-    null;
-
+  // Fecha real de creación
+  const __rawCreatedAt = char.createdAt || char.mioCreatedAt || char.mioTagCreatedAt || null;
   let fechaTxt = "Desconocida";
   if (__rawCreatedAt) {
     try {
@@ -19940,54 +20742,75 @@ export async function handleTestTag(
     } catch (e) {}
   }
 
-  console.log("[TESTTAG] fecha:", fechaTxt, "| createdAt:", __rawCreatedAt);
+  const tag1 = String(char.tag || "").trim();
+  const tag2 = String(char.gelbooruTag || "").trim();
+  const tag1Display = tag1 || "Sin tag";
+  const tag2Display = tag2 || "Sin tag";
 
-  const tag1 =
-    String(char.tag || "").trim();
-  const tag2 =
-    String(char.gelbooruTag || "").trim();
+  // 1. Género legible
+  const genderDisplay = formatTestTagGender(char.gender);
 
-  const tag1Display =
-    tag1 || "Sin tag";
-  const tag2Display =
-    tag2 || "Sin tag";
+  // 2. Imágenes locales
+  const localImagesCount = getCharacterImages(char.key).length;
+
+  // 3. Reclamaciones (cuántas veces ha sido reclamado en total)
+  const claimsCount = Object.keys(char.claimedBy || {}).length;
+
+  // 4. En Harem (cuántas veces aparece en los harenes de los usuarios)
+  let haremCount = 0;
+  try {
+    for (const gid of Object.keys(db.groups || {})) {
+      const harems = db.groups[gid]?.harems || {};
+      for (const userId of Object.keys(harems)) {
+        const haremList = harems[userId] || [];
+        if (haremList.some(entry => entry && entry.key === char.key)) {
+          haremCount++;
+        }
+      }
+    }
+  } catch (e) {
+    console.log('[TESTTAG] Error contando harems:', e?.message || e);
+  }
+
+  // 5. Valor sin símbolo £ y con separador de miles (puntos)
+  const valorDisplay = Number(char.value || 0).toLocaleString('en-US').replace(/,/g, '.');
 
   // ============================================================
-  // TESTTAG_FANCY_CAPTION_V1
+  // NUEVO DISEÑO DEL CAPTION
   // ============================================================
-  const caption =
+  const caption = 
     "`" + fancyTestTag("Información del Personaje") + "`\n\n" +
-    "≛ *" + fancyTestTag("ID") + "* » `" + char.id + "`\n" +
+    "≛ *" + fancyTestTag("ID") + "* » `" + char.id + "`\n\n" +
     "✆ *" + fancyTestTag("Nombre") + "* » `" + fancyTestTag(char.name) + "`\n" +
-    "☕︎ *" + fancyTestTag("Anime") + "* » `" + fancyTestTag(char.anime) + "`\n\n" +
+    "☕︎ *" + fancyTestTag("Anime") + "* » `" + fancyTestTag(char.anime) + "`\n" +
+    "⚤ *" + fancyTestTag("Género") + "* » `" + fancyTestTag(genderDisplay) + "`\n\n" +
     "✿ *" + fancyTestTag("Tag1 (Danbooru)") + "* » `" + fancyTestTag(tag1Display) + "`\n" +
     "✿ *" + fancyTestTag("Tag2 (Gelbooru)") + "* » `" + fancyTestTag(tag2Display) + "`\n\n" +
+    "𖤓 *" + fancyTestTag("Imagenes locales") + "* » `" + localImagesCount + "`\n" +
+    "꩜ *" + fancyTestTag("Reclamaciones") + "* » `" + claimsCount + "`\n" +
+    "𖤐 *" + fancyTestTag("En Harem") + "* » `" + haremCount + "`\n\n" +
     "🜚 *" + fancyTestTag("Rareza") + "* » `" + fancyTestTag(char.rarity || "") + "`\n" +
-    "✩ *" + fancyTestTag("Valor") + "* » `£" + Number(char.value || 0).toLocaleString() + "`\n" +
+    "✩ *" + fancyTestTag("Valor") + "* » `" + valorDisplay + "`\n" +
     "✧ *" + fancyTestTag("Chance") + "* » `" + (char.chance || "100%") + "`\n\n" +
-    " ♛ *" + fancyTestTag("Creado por") + "*» `" + fancyTestTag(creatorName) + "`\n" +
-    "➠ *" + fancyTestTag("Fecha") + "* » `" + fechaTxt + "`";
+    "> ♛ *" + fancyTestTag("Creado por") + "* » `" + fancyTestTag(creatorName) + "`\n" +
+    "> *" + fancyTestTag("Fecha") + "* » `" + fechaTxt + "`";
 
   // 1) Imagen local (prioridad absoluta)
   try {
     const localImages = getCharacterImages(char.key)
       .map(imageName => path.join(GACHA_IMAGES, imageName))
       .filter(p => { try { return fs.existsSync(p); } catch { return false; } });
+    
     if (localImages.length) {
       const img = localImages[Math.floor(Math.random() * localImages.length)];
       const buffer = imageCache.get(img) || fs.readFileSync(img);
       imageCache.set(img, buffer);
-      return sock.sendMessage(
-        msg.key.remoteJid,
-        {
-          image: buffer,
-          caption
-        },
-        { quoted: msg }
-      );
+      return sock.sendMessage(msg.key.remoteJid, { document: buffer, mimetype: 'image/jpeg', fileName: 'imagen_4k_hd8.jpg', caption: caption
+       }, { quoted: msg });
     }
   } catch (e) {
     console.log('[TESTTAG] local error:', e?.message || e);
+    // Si falla, continúa con las fuentes online
   }
 
   // 2) Tag manual (Bulguru) con cualquiera de los dos tags
@@ -19995,11 +20818,7 @@ export async function handleTestTag(
     try {
       const manualImage = await getManualCharacterImage(t);
       if (manualImage) {
-        return sock.sendMessage(
-          msg.key.remoteJid,
-          { ...manualImage, caption },
-          { quoted: msg }
-        );
+        return sock.sendMessage(msg.key.remoteJid, { ...manualImage, caption: caption }, { quoted: msg });
       }
     } catch (e) {}
   }
@@ -20008,7 +20827,7 @@ export async function handleTestTag(
   const sourcePool = [];
   if (tag1) sourcePool.push({ source: 'danbooru', tag: tag1 });
   if (tag2) sourcePool.push({ source: 'gelbooru', tag: tag2 });
-
+  
   if (!sourcePool.length) {
     const nameFallback = String(char.name || '').trim();
     if (nameFallback) {
@@ -20025,67 +20844,39 @@ export async function handleTestTag(
   for (const entry of sourcePool) {
     try {
       let imgUrl = null;
-
       if (entry.source === 'gelbooru') {
         const candidates = await getGelbooruApiImageCandidates(entry.tag);
         if (Array.isArray(candidates) && candidates.length) {
           imgUrl = candidates[Math.floor(Math.random() * candidates.length)];
         }
       }
-
       if (entry.source === 'danbooru') {
         imgUrl = await getDanbooruImage(entry.tag);
         if (!imgUrl) {
           try { imgUrl = await getDanbooruImageWithAuth(entry.tag); } catch (e) {}
         }
       }
-
       if (!imgUrl) continue;
-
-      const downloaded =
-        entry.source === 'danbooru'
-          ? await downloadDanbooruImage(imgUrl)
-          : await downloadGelbooruImage(imgUrl);
-
+      
+      const downloaded = entry.source === 'danbooru'
+        ? await downloadDanbooruImage(imgUrl)
+        : await downloadGelbooruImage(imgUrl);
+      
       if (downloaded?.buffer && Buffer.isBuffer(downloaded.buffer) && downloaded.buffer.length) {
-        console.log(
-          '[TESTTAG] fuente usada:',
-          entry.source,
-          '| tag:', entry.tag,
-          '| char:', char.name
-        );
-        return sock.sendMessage(
-          msg.key.remoteJid,
-          {
-            image: downloaded.buffer,
-            mimetype: downloaded.mimetype || 'image/jpeg',
-            caption
-          },
-          { quoted: msg }
-        );
+        console.log('[TESTTAG] fuente usada:', entry.source, '| tag:', entry.tag, '| char:', char.name);
+        return sock.sendMessage(msg.key.remoteJid, {
+          image: downloaded.buffer,
+          mimetype: downloaded.mimetype || 'image/jpeg',
+          caption: caption
+        }, { quoted: msg });
       }
     } catch (error) {
-      console.log(
-        '[TESTTAG]',
-        entry.source + ' fall√≥:',
-        '| tag:', entry.tag,
-        '|',
-        error?.message || error
-      );
+      console.log('[TESTTAG]', entry.source + ' falló:', '| tag:', entry.tag, '|', error?.message || error);
     }
   }
 
   // 4) Sin imagen: solo texto
-  await sock.sendMessage(
-    msg.key.remoteJid,
-    {
-      text: caption
-    },
-    {
-      quoted: msg
-    }
-  );
-
+  await sock.sendMessage(msg.key.remoteJid, { text: caption }, { quoted: msg });
 }
 
 
@@ -20431,6 +21222,13 @@ export async function handleWimage(
       }
     );
 
+  // AUTO-SAVE WIMAGE_ASYNC: Ejecutar en segundo plano para no bloquear
+  if (imageBuffer) {
+    console.log('[AUTO-SAVE] wimage: Guardado en segundo plano para', char.key);
+    autoSaveCharacterImage(char.key, imageBuffer)
+      .catch(err => console.error('[AUTO-SAVE] Error en background:', err?.message));
+  }
+    
   const resolution =
     getWimageResolution(
       imageBuffer
@@ -20448,7 +21246,16 @@ export async function handleWimage(
 ⍟ *𝙲𝚊𝚕𝚒𝚍𝚊𝚍* » \`${resolution}\`
 ❬ *𝙿𝚎𝚜𝚘*  » \`${size}\``;
 
-  await sock.sendMessage(
+  // AUTO-SAVE en wimage
+      try {
+        if (getCharacterImages(char.key).length === 0) {
+          await autoSaveCharacterImage(char.key, imageBuffer);
+        }
+      } catch (saveErr) {
+        console.error('[AUTO-SAVE] Error en wimage:', saveErr?.message);
+      }
+      
+      await sock.sendMessage(
     msg.key.remoteJid,
     {
       image: imageBuffer,
@@ -22246,12 +23053,10 @@ async function handleHelp(sock, msg) {
 
     return sock.sendMessage(
       jid,
-      {
-        image: buffer,
-        caption:
+      { document: buffer, mimetype: 'image/jpeg', fileName: 'imagen_4k_hd8.jpg', caption:
           db.helpMenu ||
           'Menú no configurado.'
-      },
+       },
       {
         quoted: msg
       }
@@ -22569,13 +23374,11 @@ if (isGif) {
 
 return sock.sendMessage(
   jid,
-  {
-    image: buffer,
-    caption: text,
+  { document: buffer, mimetype: 'image/jpeg', fileName: 'imagen_4k_hd8.jpg', caption: text,
     mentions: [
       botNumber + "@s.whatsapp.net"
     ]
-  },
+   },
   { quoted: msg }
 );
 
@@ -23072,10 +23875,8 @@ export async function handlePfp(sock, msg, mentioned) {
 
     await sock.sendMessage(
       msg.key.remoteJid,
-      {
-        image: buffer,
-        caption:
-          `Foto de @${target.split('@')[0]}`,
+      { document: buffer, mimetype: 'image/jpeg', fileName: 'imagen_4k_hd8.jpg', caption:
+          `Foto de @${target.split('@')[0] }`,
         mentions: [target]
       },
       { quoted: msg }
@@ -23105,31 +23906,120 @@ export async function handleCleanImg(
   const sender = msg.key.participant || msg.participant || msg.key.remoteJid;
   
   recentImages[sender] ??= [];
-  recentImages[sender].push({ msg, time: Date.now() });
-  
+  recentImages[sender].push({
+    msg,
+    time: Date.now()
+  });
+
   const isStaff = isMainOwnerId(sender) || isSecondaryOwnerId(sender);
-  
-  let images = [];
-  if (!tag || !tag.trim()) {
-    images = pendingAlbums[sender] ? [...pendingAlbums[sender]] : [];
-  } else {
-    if (recentImages[sender]) {
-      images = [...recentImages[sender]];
-    }
-  }
-  
-  if (!images.length) {
+
+  // ═══════════════════════════════════════════════════════════
+  // 1. FORZAR CITACIÓN OBLIGATORIA
+  // ═══════════════════════════════════════════════════════════
+  const ctx = msg.message?.extendedTextMessage?.contextInfo || 
+              msg.message?.imageMessage?.contextInfo || 
+              msg.message?.videoMessage?.contextInfo;
+              
+  if (!ctx || !ctx.stanzaId) {
     return sock.sendMessage(jid, {
-      text: `◈ Debes responder una imagen o un álbum usando /cleanimg cuando no utilices un tag.`
+      text: '◈ Debes citar (responder) a una imagen o álbum para usar /cleanimg.'
     }, { quoted: msg });
   }
+
+  // ═══════════════════════════════════════════════════════════
+  // 2. EXTRAER IMÁGENES DE LA CITACIÓN (Soporta Imagen Única y Álbum)
+  // ═══════════════════════════════════════════════════════════
+  const unwrap = (content) => {
+    let c = content;
+    while (c) {
+      if (c.imageMessage) return c;
+      c = c.ephemeralMessage?.message || 
+          c.viewOnceMessage?.message || 
+          c.viewOnceMessageV2?.message || 
+          c.documentWithCaptionMessage?.message || null;
+    }
+    return null;
+  };
+
+  const quotedMsg = ctx.quotedMessage;
+  const images = [];
+  const seenIds = new Set();
+
+  // A. Intentar obtener imagen directa
+  const direct = unwrap(quotedMsg);
+  if (direct?.imageMessage) {
+    images.push({
+      msg: { 
+        key: { remoteJid: jid, id: ctx.stanzaId, participant: ctx.participant }, 
+        message: quotedMsg 
+      }
+    });
+    seenIds.add(String(ctx.stanzaId));
+  }
+
+  // B. Si no es directa, buscar en pendingAlbums (Álbumes)
+  if (!images.length) {
+    const albumTimestamp = String(ctx.messageTimestamp || '');
+    const albumParticipant = String(ctx.participant || '');
+    
+    let albumContainerTimestamp = albumTimestamp;
+    let albumContainerParticipant = albumParticipant;
+
+    // Buscar el contenedor del álbum en pendingAlbums para obtener su timestamp exacto
+    for (const [uid, list] of Object.entries(pendingAlbums || {})) {
+      if (uid === '__byAlbum') continue;
+      if (!Array.isArray(list)) continue;
+      for (const entry of list) {
+        if (!entry?.msg?.key?.id) continue;
+        if (String(entry.msg.key.id) === String(ctx.stanzaId)) {
+          albumContainerTimestamp = String(entry.msg.messageTimestamp || albumTimestamp);
+          albumContainerParticipant = String(entry.msg.key.participant || entry.msg.participant || albumParticipant);
+          break;
+        }
+      }
+    }
+
+    // Recolectar todas las imágenes que coincidan con ese participant y timestamp
+    for (const [uid, list] of Object.entries(pendingAlbums || {})) {
+      if (uid === '__byAlbum') continue;
+      if (!Array.isArray(list)) continue;
+      for (const entry of list) {
+        if (!entry?.msg) continue;
+        const inner = unwrap(entry.msg.message);
+        if (!inner?.imageMessage) continue;
+        
+        const entryParticipant = String(entry.msg.key?.participant || entry.msg.participant || uid);
+        const entryTimestamp = String(entry.msg.messageTimestamp || '');
+        
+        const sameParticipant = albumContainerParticipant && entryParticipant === albumContainerParticipant;
+        const sameTimestamp = albumContainerTimestamp && entryTimestamp === albumContainerTimestamp;
+        
+        if (!sameParticipant || !sameTimestamp) continue;
+        
+        const id = entry.msg.key.id;
+        if (!id || seenIds.has(String(id))) continue;
+        
+        images.push({ msg: entry.msg });
+        seenIds.add(String(id));
+      }
+    }
+  }
+
+  if (!images.length) {
+    return sock.sendMessage(jid, {
+      text: '◈ El mensaje citado no contiene imágenes válidas o el álbum no se cargó completamente.'
+    }, { quoted: msg });
+  }
+
+  // ═══════════════════════════════════════════════════════════
+  // RESTO DEL CÓDIGO ORIGINAL (Sin cambios lógicos)
+  // ═══════════════════════════════════════════════════════════
   
-  const normalizar = t => t.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim();
+  const normalizar = t => t.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').trim();
   const existente = charactersCache.find(c => normalizar(c.name) === normalizar(nombre));
   
   if (existente && sender !== OWNER_NUMBER) {
     const sugerencia = `${nombre} (${anime})`;
-    
     if (typeof db.addpQueue !== 'undefined' && db.addpQueue[jid]) {
       const colaAddP = db.addpQueue[jid];
       if (colaAddP.resultados && Array.isArray(colaAddP.resultados)) {
@@ -23139,35 +24029,24 @@ export async function handleCleanImg(
           existingId: typeof existente !== 'undefined' ? existente.id : null
         });
       }
-      if (typeof colaAddP.index === 'number') {
-        colaAddP.index++;
-      }
+      if (typeof colaAddP.index === 'number') colaAddP.index++;
       setTimeout(() => {
         try { enviarSiguienteAddP(jid); } catch (err) {
           console.error(' ADDP error continuando después de personaje existente:', err);
         }
       }, 100);
     }
-    
-    return sock.sendMessage(jid, {
-      text: ` El nombre <em>${existente.name}</em> está ocupado por <em>${existente.anime}</em>.\nUsa:\n<em>${sugerencia}</em>`
-    }, { quoted: msg });
+    return sock.sendMessage(jid, { text: ` El nombre ${existente.name} está ocupado por ${existente.anime}.\nUsa:\n${sugerencia}` }, { quoted: msg });
   }
-  
+
   const key = nombre.toLowerCase().replace(/[^\w]/g, '_');
-  
-  // ═══════════════════════════════════════════════════════════
-  // CALCULAR RAREZA Y CHANCE AUTOMÁTICAMENTE DEL VALOR
-  // ═══════════════════════════════════════════════════════════
-  const rango = calcularRarezaAddP(Number(valor));
-  const rarezaCalculada = rango.rarity;
-  const chanceCalculada = rango.chance;
-  
+ 
+
   let testImage = null;
   const manualTagEntry = tag && tag.trim().length > 0 ? getManualTag(tag) : null;
   const useManualTag = Boolean(manualTagEntry);
   const useDanbooru = Boolean(tag && tag.trim().length > 0 && !useManualTag);
-  
+
   if (useManualTag) {
     const manualImages = Array.isArray(manualTagEntry.images) ? manualTagEntry.images : [];
     const validManualImages = manualImages.filter(image => {
@@ -23175,20 +24054,15 @@ export async function handleCleanImg(
       const filePath = path.join(process.cwd(), 'manual-tags', 'images', normalizeManualTag(tag), image.file);
       return fs.existsSync(filePath);
     });
-    
     if (!validManualImages.length) {
-      return sock.sendMessage(jid, {
-        text: `》*El tag "${tag}" existe, pero no tiene imágenes disponibles.*`
-      }, { quoted: msg });
+      return sock.sendMessage(jid, { text: `》*El tag "${tag}" existe, pero no tiene imágenes disponibles.*` }, { quoted: msg });
     }
-    
     const selectedManualImage = validManualImages[Math.floor(Math.random() * validManualImages.length)];
     const manualImagePath = path.join(process.cwd(), 'manual-tags', 'images', normalizeManualTag(tag), selectedManualImage.file);
-    
     try {
       testImage = fs.readFileSync(manualImagePath);
     } catch (error) {
-      console.log('[CLEANIMG] Error leyendo imagen:', error?.message || error);
+      console.log('[CLEANIMG] Error leyendo imagen de Bulguru:', error?.message || error);
       return sock.sendMessage(jid, { text: '◈ No se pudo leer la imagen local del tag.' }, { quoted: msg });
     }
   } else if (useDanbooru) {
@@ -23196,47 +24070,45 @@ export async function handleCleanImg(
     if (!testImage) testImage = await getGelbooruApiImage(tag);
     if (!testImage) {
       const tags = await searchDanbooruTags(tag.split('(')[0]);
-      const sugerencias = tags.slice(0, 3).map((t, i) => `${i + 1}. \`${t.name}\``).join('\n');
-      return sock.sendMessage(jid, {
-        text: `》*El tag no existe*\n✿ *Gelbooru* \`https://gelbooru.com/\`\n✿ *Danbooru* \`https://danbooru.donmai.us/\``
-      }, { quoted: msg });
+      const sugerencias = tags.slice(0,3).map((t,i)=> `${i+1}. \`${t.name}\``).join('\n');
+      return sock.sendMessage(jid, { text: `》*El tag no existe, puedes encontrarlo en las paginas oficiales*\n✿ *Pagina Gelbooru* \`https://gelbooru.com/\`\n✿ *Pagina Danbooru* \`https://danbooru.donmai.us/\`` }, { quoted: msg });
     }
   }
-  
+
+  // Rareza y chance se calculan automáticamente desde el valor
+  const valorNum = Number(String(valor).replace(/[^\d.-]/g, ''));
+  if (!Number.isFinite(valorNum) || valorNum <= 0) {
+    return sock.sendMessage(jid, { text: 'El valor debe ser un número mayor que 0.' }, { quoted: msg });
+  }
+  const rango = calcularRarezaAddP(valorNum);
+  const rareza = rango.rarity;
+  const chance = rango.chance;
+
   const character = {
     id: charactersCache.length ? Math.max(...charactersCache.map(c => c.id || 0)) + 1 : 1,
-    key,
-    name: nombre,
-    anime: anime,
-    gender: genero,
-    value: Number(valor),
-    rarity: rarezaCalculada,       // <-- Usa la calculada
-    chance: chanceCalculada,       // <-- Usa la calculada
+    key, name: nombre, anime: anime, gender: genero, value: valorNum,
+    rarity: rareza, chance: chance,
     tag: (useDanbooru || useManualTag) ? tag : null,
-    creator: sender,
-    createdAt: Date.now(),
-    coinGen: Math.floor(55 * Number(valor)),
-    votes: 0,
-    images,
-    claimedBy: {}
+    creator: sender, createdAt: Date.now(),
+    coinGen: Math.floor(55 * valorNum), votes: 0, images, claimedBy: {}
   };
-  
+
   for (const char of charactersCache) {
     if (typeof char.coinGen !== 'number') char.coinGen = 0;
     if (!char.rarity) char.rarity = 'Comun';
     if (!char.chance) char.chance = '100%';
   }
-  
+
   charactersCache.push(character);
   delete pendingAlbums[sender];
   delete recentImages[sender];
-  
   characterMap.set(nombre.toLowerCase(), character);
   characterKeyMap.set(key, character);
-  
+
   let num = 1;
   let __cleanImgTooLarge = 0;
   
+  // Procesar las imágenes extraídas (citadas/álbum)
   for (const imgData of images) {
     try {
       const buffer = await downloadMediaMessage(imgData.msg, 'buffer', {});
@@ -23250,21 +24122,23 @@ export async function handleCleanImg(
       fs.writeFileSync(file, buffer);
       imageCache.set(file, buffer);
       num++;
-    } catch {}
+    } catch (err) {
+      console.error('[CLEANIMG] Error descargando imagen citada:', err?.message || err);
+      __cleanImgTooLarge++;
+    }
   }
-  
+
   if (__cleanImgTooLarge > 0) {
-    console.log(`[CLEANIMG] ${__cleanImgTooLarge} imagen(es) omitida(s)`);
+    console.log(`[CLEANIMG] ${__cleanImgTooLarge} imagen(es) omitida(s) (descarga fallida o supera 5 MB)`);
   }
-  
+
   saveCharacters();
-  
   if (isStaff) {
     const profile = getStaffProfile(sender);
     profile.status += 5000;
     saveDB();
   }
-  
+
   const serieKey = anime.toLowerCase();
   let serie = seriesCache.get(serieKey);
   if (!serie) {
@@ -23274,33 +24148,27 @@ export async function handleCleanImg(
     seriesCache.set(serieKey, serie);
   }
   serie.characters.add(key);
-  
-  fs.writeFileSync(
-    path.join(SERIES_DIR, `${serieKey.replace(/[^\w]/g, '_')}.json`),
-    JSON.stringify({ id: Number(serie.id), name: anime, characters: [...serie.characters] }, null, 2)
-  );
-  
+  fs.writeFileSync(path.join(SERIES_DIR, `${serieKey.replace(/[^\w]/g,'_')}.json`), JSON.stringify({ id: Number(serie.id), name: anime, characters: [...serie.characters] }, null, 2));
+
   recentImages[jid] = [];
   const creatorName = db.users?.[sender]?.name || sender.split('@')[0];
-  
-  const caption = `✓ Personaje creado
-◈ Nombre » \`${nombre}\`
-☆ Anime » \`${anime}\`
-♧ Tag » \`${tag || 'Sin Tag'}\`
-○ Imágenes locales » \`${useDanbooru ? 'No' : 'Sí'}\`
-□ ID » \`${character.id}\`
-♡ Rareza » \`${rarezaCalculada}\` (Calculada)
-? Valor » \`¥${Number(valor).toLocaleString()}\`
-▪︎ Chance » \`${chanceCalculada}\` (Calculada)
-★ Creador » \`${creatorName}\``;
+    const caption = `✓ Personaje creado\n◈ Nombre » \`${nombre}\`\n☆ Anime » \`${anime}\`\n♧ Tag » \`${tag || 'Sin Tag'}\`\n○ Imágenes locales » \`${useDanbooru ? 'No' : 'Sí'}\`\n□ ID » \`${character.id}\`\n♡ Rareza » \`${rareza}\`\n? Valor » \`¥${valorNum.toLocaleString()}\`\n▪︎ Chance » \`${chance}\`\n★ Creador » \`${creatorName}\``;
 
   if (useManualTag) {
     await sock.sendMessage(jid, { image: testImage, caption }, { quoted: msg });
   } else if (useDanbooru) {
     await sock.sendMessage(jid, { image: { url: testImage }, caption }, { quoted: msg });
-  } else {
+   } else {
     const primera = path.join(GACHA_IMAGES, `${key}_1.jpg`);
-    await sock.sendMessage(jid, { image: fs.readFileSync(primera), caption }, { quoted: msg });
+    if (fs.existsSync(primera)) {
+      await sock.sendMessage(jid, { image: fs.readFileSync(primera), caption }, { quoted: msg });
+    } else {
+      await sock.sendMessage(
+        jid,
+        { text: caption + '\n\n⚠️ No se pudo guardar la imagen citada; el personaje se creó sin imagen local.' },
+        { quoted: msg }
+      );
+    }
   }
 }
 
@@ -25127,6 +25995,18 @@ return __ORIGINAL_SEND_MSG_V33(jid, content, options);
 
     return originalSendMessage(jid, content, options);
   };
+
+  // FIX_QUOTED_MUTATION_V1: Baileys borra contextInfo del mensaje que se usa
+  // en { quoted }. Se le pasa una copia para que el original no cambie.
+  const __copiar = v => {
+    if (!v || typeof v !== 'object' || ArrayBuffer.isView(v) || Array.isArray(v) || typeof v.toNumber === 'function') return v;
+    return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, __copiar(x)]));
+  };
+  const __sendSinMutar = sock.sendMessage.bind(sock);
+  sock.sendMessage = (jid, content, options) =>
+    __sendSinMutar(jid, content, options?.quoted?.message
+      ? { ...options, quoted: { ...options.quoted, message: __copiar(options.quoted.message) } }
+      : options);
   // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
   /*
@@ -25598,6 +26478,19 @@ const msg = messages[0];
 
 
 if (!msg.message) return;
+
+// QUOTE_DIAG_V1: comparar lo que llega con cada comando (borrar al terminar)
+{
+  const m = msg.message;
+  const t = m.extendedTextMessage?.text || m.conversation || m.imageMessage?.caption || '';
+  if (/^\/(hd|hd2|hd8|saudio|s)(\s|$)/i.test(t)) {
+    const c = m.extendedTextMessage?.contextInfo || m.imageMessage?.contextInfo;
+    console.error('[QUOTE-DIAG]', t.split(/\s/)[0],
+      '| tipos:', Object.keys(m).join(','),
+      '| contextInfo:', !!c,
+      '| citado:', Object.keys(c?.quotedMessage || {}).join(',') || 'NADA');
+  }
+}
 
 if(await recibirPersonajeAddP(
  sock,
@@ -26693,10 +27586,8 @@ if (
     } else {
       await sock.sendMessage(
         jid,
-        {
-          image: buffer,
-          caption: texto
-        },
+        { document: buffer, mimetype: 'image/jpeg', fileName: 'imagen_4k_hd8.jpg', caption: texto
+         },
         { quoted: msg }
       );
     }
@@ -28849,7 +29740,7 @@ async function handleMenuCategoria(sock, msg, args = []) {
   if (banner && fs.existsSync(banner)) {
     let buffer = imageCache.get(banner);
     if (!buffer) { buffer = fs.readFileSync(banner); imageCache.set(banner, buffer); }
-    await sock.sendMessage(jid, { image: buffer, caption: texto }, { quoted: msg });
+    await sock.sendMessage(jid, { document: buffer, mimetype: 'image/jpeg', fileName: 'imagen_4k_hd8.jpg', caption: texto  }, { quoted: msg });
     return;
   }
   await sock.sendMessage(jid, { text: texto }, { quoted: msg });
@@ -30310,6 +31201,22 @@ async function mioProcessSeries(sock, st, pick) {
   const missing = chars.filter(function (c) {
     return !have.has(mioNorm(c.name)) && !characterMap.has(String(c.name).toLowerCase());
   });
+
+  // ── SKIP si no falta ninguno pese a local < count ──
+  if (!missing.length) {
+    console.log('[MIO] serie sin faltantes, saltando:', pick.name, '| local:', have.size, '| count:', pick.count, '| externos:', chars.length);
+    return {
+      serie: pick.name,
+      total: chars.length,
+      existentes: chars.length,
+      creados: 0,
+      pendientes: 0,
+      fallos: 0,
+      truncado: false,
+      saltada: true
+    };
+  }
+
   res.existentes = chars.length - missing.length;
   const todo = missing.slice(0, MIO_CHARS_PER_SERIES);
   res.truncado = missing.length > todo.length;
@@ -30481,7 +31388,11 @@ async function mioRunCycle(sock) {
       const requested = st.series[n];
       const pick = { name: requested, count: 0 };
       const r = await mioProcessSeries(sock, st, pick);
-      report.push(r);
+      if (r && r.saltada) {
+        console.log('[MIO] serie saltada (sin faltantes):', pick.name);
+      } else {
+        report.push(r);
+      }
     }
   } else {
     for (let n = 0; n < MIO_MAX_SERIES && st.active; n++) {
@@ -30499,7 +31410,11 @@ async function mioRunCycle(sock) {
       const pick = pool.splice(Math.floor(Math.random() * pool.length), 1)[0];
       used.add(mioNorm(pick.name));
       const r = await mioProcessSeries(sock, st, pick);
-      report.push(r);
+      if (r && r.saltada) {
+        console.log('[MIO] serie saltada (sin faltantes):', pick.name);
+      } else {
+        report.push(r);
+      }
     }
   }
 
@@ -32489,7 +33404,7 @@ export async function handleReport(sock, msg, args, jid, sender) {
     deliverResult = await deliverReportToOwner(
       sock,
       reportImage
-        ? { image: reportImage, caption: initialText }
+        ? { document: reportImage, mimetype: 'image/jpeg', fileName: 'imagen_4k_hd8.jpg', caption: initialText  }
         : { text: initialText }
     );
   } catch (e) {
@@ -34001,7 +34916,12 @@ async function getImpostorPlaceholder() {
     const { default: sharpLib } = await import('sharp');
     __impostorPlaceholder = await sharpLib({
       create: { width: 200, height: 200, channels: 3, background: { r: 25, g: 25, b: 35 } }
-    }).jpeg({ quality: 70 }).toBuffer();
+    }).jpeg({
+    quality: 100,
+    mozjpeg: false,
+    progressive: false,
+    chromaSubsampling: '4:4:4'
+  }).toBuffer();
     return __impostorPlaceholder;
   } catch (e) {
     return null;
@@ -36581,6 +37501,13 @@ export async function handleCofre(sock, msg, sender) {
     // ═══════════════════════════════════════════════════════════
     // ¡OBTUVO EL TOKEN! - Animación + TODAS las recompensas
     // ═══════════════════════════════════════════════════════════
+    // COFRE_FIX_V1: entregar los premios una sola vez
+    user.tokenObtenido = true; // activa -20 min en /rwp
+    user.freeRwp = (Number(user.freeRwp) || 0) + 100;
+    user.gems = (Number(user.gems) || 0) + 100000000000;
+    user.rwLuckMultiplier = 2;
+    saveDB();
+
     const frames = ['▰▱▱▱', '▱▰▱▱', '▱▱▰▱', '▱▱▱▰', '▱▱▱▰', '▱▱▰▱', '▱▰▱▱', '▰▱▱▱'];
 
     try {
@@ -36593,22 +37520,6 @@ export async function handleCofre(sock, msg, sender) {
       // ═══════════════════════════════════════════════════════════
       // APLICAR TODAS LAS RECOMPENSAS
       // ═══════════════════════════════════════════════════════════
-      user.tokenObtenido = true;
-
-      // 1. 100 /rwp gratis sin tiempo de espera
-      user.freeRwp = (Number(user.freeRwp) || 0) + 100;
-
-      // 2. 100 mil millones de gemas
-      user.gems = (Number(user.gems) || 0) + 100000000000;
-
-      // 3. -20 minutos para /rwp permanente (menos cooldown)
-      const economy = getGroupEconomy(jid, sender);
-      economy.timeReduction = (Number(economy.timeReduction) || 0) + (20 * 60 * 1000);
-
-      // 4. x2 de suerte permanente para /rw
-      user.rwLuckMultiplier = 2;
-
-      saveDB();
 
       // ═══════════════════════════════════════════════════════════
       // MENSAJE DE FELICITACIÓN CON TODAS LAS RECOMPENSAS
@@ -36635,24 +37546,15 @@ export async function handleCofre(sock, msg, sender) {
       }
 
       // Usar la imagen configurada por el owner o la por defecto
-      const tokenImageUrl = db.tokenImageUrl || 'https://sandbox:/mnt/data/1000268604.jpg';
-
-      await sock.sendMessage(jid, {
-        image: { url: tokenImageUrl },
-        caption: caption
-      }, { quoted: msg });
+      const __img = db.tokenImagePath && fs.existsSync(db.tokenImagePath)
+        ? fs.readFileSync(db.tokenImagePath)
+        : (db.tokenImageUrl ? { url: db.tokenImageUrl } : null);
+      await sock.sendMessage(jid, __img ? { image: __img, caption } : { text: caption }, { quoted: msg });
 
     } catch (error) {
       console.error('[COFRE] Error en animación:', error);
 
       // Aplicar recompensas aunque falle la animación
-      user.tokenObtenido = true;
-      user.freeRwp = (Number(user.freeRwp) || 0) + 100;
-      user.gems = (Number(user.gems) || 0) + 100000000000;
-      const economy = getGroupEconomy(jid, sender);
-      economy.timeReduction = (Number(economy.timeReduction) || 0) + (20 * 60 * 1000);
-      user.rwLuckMultiplier = 2;
-      saveDB();
 
       await sock.sendMessage(jid, {
         text: '¡ 🎉 *Felicidades encontraste el token de Fortnite.* !\n' +
@@ -36951,7 +37853,12 @@ async function __evaluateNsfwScore(imageBuffer, strict = false) {
       const metadata = await sharp(imageBuffer).metadata();
       if (!metadata.width || metadata.width < 64 || !metadata.height || metadata.height < 64) {
         console.log('[ANTI-NSFW] Imagen pequeña (' + metadata.width + 'x' + metadata.height + '). Escalando a 64x64...');
-        processedBuffer = await sharp(imageBuffer).resize(64, 64, { fit: 'inside' }).jpeg({ quality: 80 }).toBuffer();
+        processedBuffer = await sharp(imageBuffer).resize(64, 64, { fit: 'inside' }).jpeg({
+    quality: 100,
+    mozjpeg: false,
+    progressive: false,
+    chromaSubsampling: '4:4:4'
+  }).toBuffer();
       }
     } catch (sharpErr) {
       console.log('[ANTI-NSFW] Error con sharp, usando buffer original:', sharpErr.message);
@@ -37064,7 +37971,12 @@ async function __extractVisualBuffers(sock, msg) {
           const jpg = await sharp(raw, { page: p })
             .resize(512, 512, { fit: 'inside' })
             .flatten({ background: { r: 255, g: 255, b: 255 } })
-            .jpeg({ quality: 85 })
+            .jpeg({
+    quality: 100,
+    mozjpeg: false,
+    progressive: false,
+    chromaSubsampling: '4:4:4'
+  })
             .toBuffer();
           out.buffers.push(jpg);
         }
@@ -38144,6 +39056,8 @@ function getInfotagsTarget(
     /* ============================================================
    * MIGRATION_HOOK_V1 - COMANDOS MODULARES
    * ============================================================ */
+  installAutoTranslate(sock, getUserLanguage, geminiAsk);
+
   if (isCmd) {
     try {
       const __ctx = {
@@ -38624,30 +39538,39 @@ if (media.stickerMessage) {
 
 // MGS_BEFORE_SWITCH_V1: manejar /mgs antes del switch
 if (isCmd && command === 'mgs') {
+  // MGS_OPT_V1: lectura unica de disco, filtro solo por imagen local
   console.log('[MGS] ejecutado por:', sender);
   if (!isOwner) {
     await sock.sendMessage(jid, { text: 'Solo los owners pueden usar este comando.' }, { quoted: msg });
     return;
   }
   loadCharactersCache();
+  // Una sola lectura de GACHA_IMAGES -> Set de keys con imagen
+  const __keysWithImage = new Set();
+  try {
+    if (fs.existsSync(GACHA_IMAGES)) {
+      const __files = fs.readdirSync(GACHA_IMAGES);
+      for (const __f of __files) {
+        const __m = __f.match(/^(.+?)_\d+\.(?:jpg|jpeg|png|webp|gif)$/i);
+        if (__m) __keysWithImage.add(__m[1]);
+      }
+    }
+  } catch (e) { console.log('[MGS] error leyendo GACHA_IMAGES:', e?.message || e); }
   const sinImagen = [];
   for (const character of charactersCache) {
     if (!character || !character.key) continue;
-    const locales = getCharacterImages(character.key);
-    if (locales.length > 0) continue;
-    const tieneTagReal = character.tag && String(character.tag).trim().length > 0 && character.pendienteTag !== true;
-    if (tieneTagReal) continue;
+    if (__keysWithImage.has(character.key)) continue;
     sinImagen.push(character);
   }
-  console.log('[MGS] personajes sin imagen:', sinImagen.length);
+  console.log('[MGS] personajes sin imagen local:', sinImagen.length);
   if (!sinImagen.length) {
-    await sock.sendMessage(jid, { text: 'No hay personajes sin imagen local ni tag real de Danbooru.' }, { quoted: msg });
+    await sock.sendMessage(jid, { text: '✓ No hay personajes sin imagen local.' }, { quoted: msg });
     return;
   }
   sinImagen.sort((a, b) => (Number(a.id) || 0) - (Number(b.id) || 0));
   let text = 'MGS - SIN IMAGEN\nTotal: ' + sinImagen.length + '\n\n';
   for (const c of sinImagen) {
-    const line = '- ' + c.name + ' (ID ' + (c.id || '?') + ') | ' + (c.anime || 'sin serie') + (c.tag ? ' | tag: ' + c.tag : ' | sin tag') + '\n';
+    const line = '- ' + c.name + ' (ID ' + (c.id || '?') + ') | ' + (c.anime || 'sin serie') + '\n';
     if ((text + line).length > 3500) {
       await sock.sendMessage(jid, { text });
       text = '';
@@ -38916,7 +39839,105 @@ async function handleCode(sock, msg, sender, args, kind = 'code') {
     }
   }
 
+// ============================================================
+// KPOP SHOP PROBABILITY ENGINE
+// ============================================================
+function getKpopRarity(isFifthCard: boolean): string {
+  const roll = Math.random() * 100; // 0 a 99.9999...
+
+  if (isFifthCard) {
+    // Tabla especial para la 5ta carta (Suma exacta: 100%)
+    if (roll < 0.04) return 'God Pack';       // 0.04%
+    if (roll < 10.04) return 'Legendaria';     // 10%
+    if (roll < 50.04) return 'Holo';           // 40%
+    return 'Rara';                             // 49.96%
+  } else {
+    // Tabla normal para cartas 1 a 4 (Suma exacta: 100%)
+    if (roll < 70) return 'Comun';             // 70%
+    if (roll < 95.5) return 'Rara';            // 25.5%
+    return 'Holo';                             // 4.5%
+  }
+}
+
+function drawKpopPack(groupFilter = null) {
+  let allCards = db.kpopCards || [];
+  if (groupFilter) {
+    allCards = allCards.filter(c => (c.group || '').toLowerCase() === groupFilter.toLowerCase());
+  }
+  if (allCards.length === 0) return { cards: [], gotGodPack: false };
+
+  // Pesos para las primeras 4 cartas (Suma exacta: 100% -> 100,000)
+  const WEIGHTS_NORMAL = { 'Comun': 70000, 'Rara': 25500, 'Holo': 4500 };
+  const TOTAL_WEIGHT_NORMAL = 100000;
+
+  // Pesos para la 5ta carta (Base 1,000,000 para precisión)
+  // Celestial = 2 (0.0002%) | Mítica = 70,000 (7%) | Prisma = 120,000 (12%)
+  const WEIGHTS_FIFTH = {
+    'Comun': 159998,
+    'Rara': 200000,
+    'Holo': 250000,
+    'Legendaria': 200000,
+    'Prisma': 120000,
+    'Mítica': 70000,
+    'Celestial': 2
+  };
+  const TOTAL_WEIGHT_FIFTH = 1000000;
+
+  const getRandomRarity = (isFifth) => {
+    const weights = isFifth ? WEIGHTS_FIFTH : WEIGHTS_NORMAL;
+    const total = isFifth ? TOTAL_WEIGHT_FIFTH : TOTAL_WEIGHT_NORMAL;
+    let roll = Math.floor(Math.random() * total) + 1;
+
+    for (const [rarity, weight] of Object.entries(weights)) {
+      if (roll <= weight) return rarity;
+      roll -= weight;
+    }
+    return isFifth ? 'Comun' : 'Comun'; // Fallback
+  };
+
+  const getCardByRarity = (rarity) => {
+    const pool = allCards.filter(c => c.rarity === rarity);
+    if (pool.length === 0) {
+      // Si no hay cartas de esa rareza, usar Común (o cualquiera)
+      const fallback = allCards.filter(c => c.rarity === 'Comun');
+      if (fallback.length > 0) return fallback[Math.floor(Math.random() * fallback.length)];
+      return allCards[Math.floor(Math.random() * allCards.length)];
+    }
+    return pool[Math.floor(Math.random() * pool.length)];
+  };
+
+  const result = [];
+  let gotGodPack = false;
+
+  // Sorteo de las 4 cartas normales
+  for (let i = 0; i < 4; i++) {
+    const rarity = getRandomRarity(false);
+    const card = getCardByRarity(rarity);
+    if (card) result.push({ ...card, isSigned: Math.random() < 0.01 });
+  }
+
+  // Sorteo de la 5ta carta
+  const fifthRarity = getRandomRarity(true);
+  
+  if (fifthRarity === 'Celestial') {
+    // Si sale Celestial, es un God Pack garantizado
+    gotGodPack = true;
+    result.length = 0; 
+    for (let i = 0; i < 5; i++) {
+      const card = getCardByRarity('Celestial');
+      if (card) result.push({ ...card, isSigned: Math.random() < 0.01 });
+    }
+  } else {
+    const card = getCardByRarity(fifthRarity);
+    if (card) result.push({ ...card, isSigned: Math.random() < 0.01 });
+  }
+
+  return { cards: result, gotGodPack };
+}
+
 switch (command) {
+
+ 
 
   case 'mio': {
 
@@ -39258,6 +40279,11 @@ switch (command) {
   }
 
   case 'mgs': {
+    // MGS_COMMAND_V1 — neutralizado: ya se maneja antes del switch (MGS_OPT_V1)
+    break;
+  }
+
+  case 'mgs_legacy_disabled': {
     // MGS_COMMAND_V1
     // Lista personajes SIN imagen local.
     // No cuenta los que ya tienen tag de Danbooru (aunque no tengan imagen local).
@@ -42067,6 +43093,459 @@ break;
         await handleFixHarems(sock, msg, jid, sender);
         break;
 
+      case 'delk':
+    await handleDelKpop(sock, msg, sender, args);
+    break;
+
+      case 'addimgkpop':
+    await handleAddImgKpop(sock, msg, sender, args);
+    break;
+
+      
+      case 'kpopshop': {
+        const packs = db.kpopPacks || [];
+        if (!packs.length) {
+          return sock.sendMessage(jid, { text: '🏪 La tienda de Kpop está vacía por ahora.' }, { quoted: msg });
+        }
+        let text = '🏪 *TIENDA KPOP SHOP*\n\n';
+        for (const pack of packs) {
+          text += `📦 *${pack.name}*\n`;
+          text += `> 💎 Precio: \`${(pack.price || 0).toLocaleString('es-ES').replace(/,/g, '.')} kps\`\n`;
+          text += `> ✨ Contiene: 5 cartas (1 especial)\n\n`;
+        }
+        text += '> Usa `/kpopabrir <nombre del sobre>` para comprar y abrir.\n';
+        text += '> Usa `/kpopcol` para ver tu colección.';
+        await sock.sendMessage(jid, { text }, { quoted: msg });
+        break;
+      }
+
+      case 'kpopabrir': {
+        const user = initUser(sender, msg.pushName);
+        if (!user) return;
+
+        if (!db.kpopUsers) db.kpopUsers = {};
+        if (!db.kpopUsers[sender]) {
+          db.kpopUsers[sender] = { kps: 1000, collection: {} };
+        }
+        const kpopUser = db.kpopUsers[sender];
+        
+        const packName = args.join(' ').trim().toLowerCase();
+        
+        // 1. Verificar si hay cartas de este grupo
+        const groupCards = (db.kpopCards || []).filter(c => (c.group || '').toLowerCase() === packName);
+        if (groupCards.length === 0) {
+          return sock.sendMessage(jid, { text: '*✿ Actualmente no hay sobres ✿*\n> Regresa despues para verificar.' }, { quoted: msg });
+        }
+
+        // 2. Buscar si hay un sobre con este nombre para el precio (opcional)
+        const packs = db.kpopPacks || [];
+        const pack = packs.find(p => p.name.toLowerCase() === packName);
+        let packPrice = pack ? pack.price : 5000; // Precio por defecto si no hay sobre configurado
+
+        // 3. Verificar KPS (el owner no tiene límite)
+        if (kpopUser.kps < packPrice && !isMainOwnerId(sender)) {
+          return sock.sendMessage(jid, { 
+            text: `❌ No tienes suficientes *kps*.\n> Costo: \`${packPrice.toLocaleString('es-ES').replace(/,/g, '.')} kps\`\n> Tu saldo: \`${(kpopUser.kps || 0).toLocaleString('es-ES').replace(/,/g, '.')} kps\`` 
+          }, { quoted: msg });
+        }
+
+        if (!isMainOwnerId(sender)) kpopUser.kps -= packPrice;
+        
+        // 4. Sortear solo cartas de este grupo
+        const { cards, gotGodPack } = drawKpopPack(packName);
+        let newCardsCount = 0;
+        let totalValue = 0;
+        const newCardNames = [];
+
+        for (const card of cards) {
+          if (!kpopUser.collection[card.id]) {
+            kpopUser.collection[card.id] = [];
+          }
+          const isBrandNew = kpopUser.collection[card.id].length === 0;
+          if (isBrandNew) {
+            newCardsCount++;
+            newCardNames.push(card.name);
+          }
+          kpopUser.collection[card.id].push({
+            isNew: isBrandNew,
+            isSigned: card.isSigned,
+            acquiredAt: Date.now()
+          });
+          const finalPrice = card.isSigned ? (Number(card.price) * 10) : (Number(card.price) || 0);
+          totalValue += finalPrice;
+        }
+
+        // Cargar las imágenes locales y preparar los mensajes
+        const albumMessages = [];
+        for (const card of cards) {
+          if (card.image) {
+            let imgBuffer = null;
+            
+            // Si la imagen es local (file:///), leerla
+            if (card.image.startsWith('file://')) {
+              try {
+                const localPath = decodeURIComponent(card.image.replace('file:///', '')).replace(/\//g, '\\');
+                if (fs.existsSync(localPath)) {
+                  imgBuffer = fs.readFileSync(localPath);
+                }
+              } catch (e) {
+                console.error('[KPOP] Error leyendo imagen local:', e?.message);
+              }
+            } else if (card.image.startsWith('http')) {
+              // Si es una URL, descargarla
+              try {
+                const res = await fetch(card.image);
+                if (res.ok) {
+                  const arrayBuffer = await res.arrayBuffer();
+                  imgBuffer = Buffer.from(arrayBuffer);
+                }
+              } catch (e) {
+                console.error('[KPOP] Error descargando imagen:', e?.message);
+              }
+            }
+
+            if (imgBuffer) {
+              albumMessages.push({
+                image: imgBuffer,
+                caption: `${card.isSigned ? '✒️ Firmada | ' : ''}${kpopUser.collection[card.id].length === 1 ? '🆕 Nueva' : 'Repetida'}`
+              });
+            }
+          }
+        }
+
+        saveDB();
+
+        // Formateador de precios compactos
+        function formatKpsPrice(val) {
+          const n = Number(val) || 0;
+          if (n >= 1e9) return (n / 1e9).toFixed(1).replace(/\.0$/, '') + 'B';
+          if (n >= 1e6) return (n / 1e6).toFixed(1).replace(/\.0$/, '') + 'M';
+          if (n >= 1e3) return (n / 1e3).toFixed(1).replace(/\.0$/, '') + 'k';
+          return n.toString();
+        }
+
+        let text = '';
+        if (gotGodPack) {
+          text += '*🌟 ¡¡DIOS MÍO, ES UN GOD PACK!! 🌟*\n\n';
+        }
+
+        text += `*⋆˙⟡ Cartas obtenidas ⋆˙⟡*\n`;
+        for (const card of cards) {
+          const displayPrice = card.isSigned ? (Number(card.price) * 10) : (Number(card.price) || 0);
+          text += `> ╰┈➤ *${card.name}* \`${card.rarity}\` \`${formatKpsPrice(displayPrice)} KPS\`${card.isSigned ? ' ✒️' : ''}\n`;
+        }
+
+        if (newCardNames.length > 0) {
+          text += `\n*★ ¡ Cartas Nuevas ! ★*\n`;
+          for (const name of newCardNames) {
+            text += `> ⤷ *${name}*\n`;
+          }
+        }
+
+        const uniqueCount = Object.keys(kpopUser.collection).length;
+        const totalCardsInDB = (db.kpopCards || []).length;
+        const repeats = cards.length - newCardsCount;
+
+        text += `\n*𖤓 Valor total: ${totalValue.toLocaleString('es-ES')} KPS*`;
+        text += `\n*𖤓 Coleccionadas: ${uniqueCount}/${totalCardsInDB}*`;
+        text += `\n*𖤓 Pack: ${packName}*`;
+        text += `\n*𖤓 Repitidas: ${repeats}*`;
+        text += `\n*𖤓 Cartas nuevas: ${newCardsCount}*`;
+
+        // Enviar las imágenes como álbum nativo usando relayMessage (Baileys 7.0.0-rc14)
+        if (albumMessages.length > 0) {
+          try {
+            const crypto = await import('node:crypto');
+            
+            // 1. Crear el mensaje contenedor del álbum SIN { quoted: msg }
+            const albumMsg = generateWAMessageFromContent(
+              jid,
+              {
+                albumMessage: {
+                  expectedImageCount: albumMessages.length,
+                  expectedVideoCount: 0,
+                },
+              },
+              { userJid: sock.user.id }
+            );
+
+            // Enviar el contenedor padre
+            await sock.relayMessage(jid, albumMsg.message, {
+              messageId: albumMsg.key.id,
+            });
+
+            // 2. Subir y enviar cada Buffer vinculado mediante messageAssociation
+            for (let i = 0; i < albumMessages.length; i++) {
+              const media = await prepareWAMessageMedia(
+                {
+                  image: albumMessages[i].image,
+                  caption: i === 0 ? text : undefined,
+                },
+                { upload: sock.waUploadToServer }
+              );
+
+              const childMsg = generateWAMessageFromContent(
+                jid,
+                {
+                  messageContextInfo: {
+                    messageSecret: crypto.randomBytes(32),
+                    messageAssociation: {
+                      associationType: proto.MessageAssociation.AssociationType.MEDIA_ALBUM,
+                      parentMessageKey: albumMsg.key,
+                      messageIndex: i,
+                    },
+                  },
+                  imageMessage: media.imageMessage,
+                },
+                { userJid: sock.user.id }
+              );
+
+              await sock.relayMessage(jid, childMsg.message, {
+                messageId: childMsg.key.id,
+              });
+
+              if (i < albumMessages.length - 1) {
+                await new Promise((r) => setTimeout(r, 300));
+              }
+            }
+          } catch (albumError) {
+            console.error('[KPOP-ALBUM] Error con relayMessage, usando fallback:', albumError?.message);
+            // Fallback: envío rápido individual
+            for (let i = 0; i < albumMessages.length; i++) {
+              try {
+                await sock.sendMessage(jid, {
+                  image: albumMessages[i].image,
+                  caption: i === 0 ? text : undefined,
+                }, { quoted: msg });
+                if (i < albumMessages.length - 1) await new Promise((r) => setTimeout(r, 100));
+              } catch (sendErr) {
+                console.error('[KPOP-SEND] Error enviando imagen:', sendErr?.message);
+              }
+            }
+          }
+        }
+
+        
+        break;
+      }
+
+      case 'kpopcol': {
+        const groupQuery = args.join(' ').trim();
+        
+        // 1. Verificar si se indicó un grupo
+        if (!groupQuery) {
+          return sock.sendMessage(jid, { 
+            text: '*✿ Indica el grupo que quieres ver*\n> Ejemplo: */kpopcol New Jeans*.' 
+          }, { quoted: msg });
+        }
+
+        const kpopUser = db.kpopUsers?.[sender];
+        if (!kpopUser || !kpopUser.collection || Object.keys(kpopUser.collection).length === 0) {
+          return sock.sendMessage(jid, { text: '📭 Tu colección de Kpop está vacía.' }, { quoted: msg });
+        }
+
+        // 2. Obtener todas las cartas de ese grupo
+        const allGroupCards = (db.kpopCards || []).filter(c => (c.group || '').toLowerCase() === groupQuery.toLowerCase());
+        
+        if (allGroupCards.length === 0) {
+          return sock.sendMessage(jid, { text: `❌ No hay cartas registradas en el grupo *${groupQuery}*.` }, { quoted: msg });
+        }
+
+        // 3. Filtrar las que el usuario tiene
+        const collectedCards = [];
+        let totalValue = 0;
+        let totalSigned = 0;
+
+        for (const card of allGroupCards) {
+          const copies = kpopUser.collection[card.id];
+          if (copies && copies.length > 0) {
+            const signedCopies = copies.filter(c => c.isSigned).length;
+            totalSigned += signedCopies;
+            
+            const normalCopies = copies.length - signedCopies;
+            const basePrice = Number(card.price) || 0;
+            totalValue += (normalCopies * basePrice) + (signedCopies * basePrice * 10);
+            
+            collectedCards.push({
+              ...card,
+              isSigned: signedCopies > 0 
+            });
+          }
+        }
+
+        if (collectedCards.length === 0) {
+          return sock.sendMessage(jid, { text: `📭 Aún no tienes cartas del grupo *${groupQuery}*.` }, { quoted: msg });
+        }
+
+        // 4. Ordenar por rareza (de mayor a menor)
+        const rarityOrder = {
+          'Celestial': 7, 'Mítica': 6, 'Prisma': 5, 'Legendaria': 4, 'Holo': 3, 'Rara': 2, 'Comun': 1
+        };
+        
+        collectedCards.sort((a, b) => {
+          const orderA = rarityOrder[a.rarity] || 0;
+          const orderB = rarityOrder[b.rarity] || 0;
+          return orderB - orderA;
+        });
+
+        // 5. Formatear los números
+        function formatKps(val) {
+          const n = Number(val) || 0;
+          if (n >= 1e6) return (n / 1e6).toFixed(1).replace(/\.0$/, '') + 'M';
+          if (n >= 1e3) return (n / 1e3).toFixed(1).replace(/\.0$/, '') + 'k';
+          return n.toString();
+        }
+
+        const originalGroupName = allGroupCards[0].group;
+
+        // 6. Armar el texto con el diseño exacto
+        let text = `*ೀ ${originalGroupName} ೀ*\n`;
+        for (const card of collectedCards) {
+          const signIcon = card.isSigned ? ' ✒️' : '';
+          text += `> ╰┈➤ \`${card.name}\` \`${card.rarity}\` \`${formatKps(card.price)} KPS\`${signIcon}\n`;
+        }
+
+        text += `\n*✿ Coleccionadas: ${collectedCards.length}/${allGroupCards.length}*`;
+        text += `\n*✿ Valor total: ${formatKps(totalValue)} KPS*`;
+        text += `\n*✿ Firmadas: ${totalSigned}*`;
+
+        await sock.sendMessage(jid, { text }, { quoted: msg });
+        break;
+      }
+
+
+// ============================================================
+// KPOP_VENDER_V1 - /kpopvender y /kjs
+// ============================================================
+function __kpopNormalize(s) {
+  return String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim();
+}
+
+function __kpopResolveTarget(sock, msg, sender) {
+  const ctx =
+    msg?.message?.extendedTextMessage?.contextInfo ||
+    msg?.message?.imageMessage?.contextInfo ||
+    msg?.message?.videoMessage?.contextInfo ||
+    msg?.message?.conversation?.contextInfo ||
+    null;
+  const mentioned = Array.isArray(ctx?.mentionedJid) ? ctx.mentionedJid : [];
+  const quoted = ctx?.participant || null;
+  return mentioned[0] || quoted || sender;
+}
+
+function __kpopEnsureUser(userId) {
+  db.kpopUsers ??= {};
+  if (!db.kpopUsers[userId]) {
+    db.kpopUsers[userId] = { kps: 1000, jps: 0, collection: {} };
+  }
+  const u = db.kpopUsers[userId];
+  if (typeof u.kps !== 'number') u.kps = 1000;
+  if (typeof u.jps !== 'number') u.jps = 0;
+  if (!u.collection || typeof u.collection !== 'object') u.collection = {};
+  if (typeof u.spentKps !== 'number') u.spentKps = 0;
+  if (typeof u.spentJps !== 'number') u.spentJps = 0;
+  if (typeof u.earnedKps !== 'number') u.earnedKps = 0;
+  if (typeof u.earnedJps !== 'number') u.earnedJps = 0;
+  return u;
+}
+
+function __kpopFormatNum(val) {
+  const n = Number(val) || 0;
+  if (n >= 1e9) return (n / 1e9).toFixed(1).replace(/\.0$/, '') + 'B';
+  if (n >= 1e6) return (n / 1e6).toFixed(1).replace(/\.0$/, '') + 'M';
+  if (n >= 1e3) return (n / 1e3).toFixed(1).replace(/\.0$/, '') + 'k';
+  return n.toString();
+}
+
+async function handleKpopVender(sock, msg, sender, args) {
+  const jid = msg.key.remoteJid;
+  const rawArgs = args.join(' ').trim();
+  if (!rawArgs) {
+    return sock.sendMessage(jid, {
+      text: '\u25C8 Uso:\n/kpopvender <personaje> / <rareza>\n/kpopvender <personaje> / <rareza> / <cantidad>'
+    }, { quoted: msg });
+  }
+  const parts = rawArgs.split('/').map(x => x.trim()).filter(Boolean);
+  if (parts.length < 2 || parts.length > 3) {
+    return sock.sendMessage(jid, {
+      text: '\u274C Formato invalido. Usa: /kpopvender <personaje> / <rareza> [/ <cantidad>]'
+    }, { quoted: msg });
+  }
+  const nombre = parts[0];
+  const rarezaRaw = parts[1];
+  const cantidadRaw = parts[2];
+  const rarezaNorm = __kpopNormalize(rarezaRaw);
+  let cantidad = 1;
+  if (cantidadRaw !== undefined) {
+    if (!/^\d+$/.test(cantidadRaw) || Number(cantidadRaw) <= 0) {
+      return sock.sendMessage(jid, { text: '\u274C La cantidad debe ser un numero entero mayor que 0.' }, { quoted: msg });
+    }
+    cantidad = Number(cantidadRaw);
+  }
+  const kpopUser = __kpopEnsureUser(sender);
+  const cards = db.kpopCards || [];
+  const card = cards.find(c =>
+    __kpopNormalize(c.name) === __kpopNormalize(nombre) &&
+    __kpopNormalize(c.rarity) === rarezaNorm
+  );
+  if (!card) {
+    return sock.sendMessage(jid, {
+      text: '\u274C No existe la carta *' + nombre + '* de rareza *' + rarezaRaw + '*.'
+    }, { quoted: msg });
+  }
+  const copies = kpopUser.collection[card.id];
+  if (!copies || copies.length < cantidad) {
+    return sock.sendMessage(jid, {
+      text: '\u274C No tienes ' + cantidad + ' copia(s) de *' + card.name + '* (' + card.rarity + '). Tienes: ' + (copies ? copies.length : 0) + '.'
+    }, { quoted: msg });
+  }
+  const basePrice = Number(card.price) || 0;
+  let ganancia = 0;
+  const vendidas = copies.splice(0, cantidad);
+  for (const copy of vendidas) {
+    ganancia += copy && copy.isSigned ? basePrice * 10 : basePrice;
+  }
+  kpopUser.kps += ganancia;
+  kpopUser.earnedKps += ganancia;
+  const text =
+    '*\u05B4 \u08E9 \u02D6 \u08E9 Vendiste: \u273F \u05B4 \u05C4*\n' +
+    '> `' + card.name + '` `' + card.rarity + '` `' + (card.group || '') + '` `x' + cantidad + '`\n\n' +
+    '*\u2730 Ganaste: ' + ganancia.toLocaleString('es-ES') + ' KPS*';
+  await sock.sendMessage(jid, { text }, { quoted: msg });
+}
+
+async function handleKjs(sock, msg, sender, args) {
+  const jid = msg.key.remoteJid;
+  const target = __kpopResolveTarget(sock, msg, sender);
+  const u = __kpopEnsureUser(target);
+  const text =
+    '*\uAAF2\u2741 KPS: ' + __kpopFormatNum(u.kps) + '*\n' +
+    '*\uAAF2\u2741 JPS: ' + __kpopFormatNum(u.jps) + '*\n\n' +
+    '> Has gastado: *' + __kpopFormatNum(u.spentKps) + ' KPS*\n' +
+    '> Has gastado: *' + __kpopFormatNum(u.spentJps) + ' JPS*\n' +
+    '> Has ganado: *' + __kpopFormatNum(u.earnedKps) + ' KPS*\n' +
+    '> Has ganado: *' + __kpopFormatNum(u.earnedJps) + ' JPS*';
+  await sock.sendMessage(jid, { text }, { quoted: msg });
+}
+
+      case 'kpopvender': {
+        await handleKpopVender(sock, msg, sender, args);
+        break;
+      }
+
+      case 'kjs': {
+        await handleKjs(sock, msg, sender, args);
+        break;
+      }
+
+      case 'resetkpop':
+    await handleResetKpop(sock, msg, sender);
+    break;
+
+      case 'addpack':
+    await handleAddPack(sock, msg, sender, args);
+    break;
+
       case 'addpox':
         await handleAddPox(sock, msg, args, sender);
         break;
@@ -44089,17 +45568,15 @@ if (media.stickerMessage) {
 
     // 5. Procesar con el Pool de Workers (con Timeout de seguridad)
     const result = await Promise.race([
-      prepareHdImage(inputBuffer, 1600),
-      new Promise((_, reject) => setTimeout(() => reject(new Error('TIMEOUT')), 30000))
+      prepareHdImage(inputBuffer,  2560),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('TIMEOUT')), 120000))
     ]);
 
     // 6. Enviar resultado
     await sock.sendMessage(
       jid,
-      {
-        image: result.buffer,
-        caption: buildHdCaption(result.originalWidth, result.originalHeight, result.finalWidth, result.finalHeight)
-      },
+      { image: result.buffer, caption: buildHdCaption(result.originalWidth, result.originalHeight, result.finalWidth, result.finalHeight)
+       , hd: true },
       { quoted: msg }
     );
 
@@ -44111,7 +45588,7 @@ if (media.stickerMessage) {
     if (error.message === 'TIMEOUT') {
       await sock.sendMessage(jid, { text: '⚠️ La imagen es muy grande y tardó demasiado. Intenta con una más pequeña.' }, { quoted: msg });
     } else {
-      await sock.sendMessage(jid, { text: getHdErrorMessage(error) }, { quoted: msg });
+      await sock.sendMessage(jid, { text: getHdErrorMessage(error) , hd: true }, { quoted: msg });
     }
   }
   break;
@@ -44125,22 +45602,20 @@ case 'hd2': {
       { quoted: msg }
     );
     try {
-      const inputBuffer = await downloadQuotedImage(msg, jid, sender);
+      const inputBuffer = await downloadQuotedImage(msg, jid, sender, sock);
       const result = await Promise.race([
-        prepareHdImage(inputBuffer, 2560),
-        new Promise((_, reject) => setTimeout(() => reject(new Error('TIMEOUT')), 45000))
+        prepareHdImage(inputBuffer,  3200),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('TIMEOUT')), 120000))
       ]);
       await sock.sendMessage(
         jid,
-        {
-          image: result.buffer,
-          caption: buildHdCaption(
+        { image: result.buffer, caption: buildHdCaption(
             result.originalWidth,
             result.originalHeight,
             result.finalWidth,
             result.finalHeight
           )
-        },
+         , hd: true },
         { quoted: msg }
       );
       try { await sock.sendMessage(jid, { delete: __hd2StatusMsg.key }); } catch {}
@@ -44148,9 +45623,9 @@ case 'hd2': {
       console.error('[HD2 ERROR]', error);
       try { await sock.sendMessage(jid, { delete: __hd2StatusMsg.key }); } catch {}
       if (error && error.message === 'TIMEOUT') {
-        await sock.sendMessage(jid, { text: '⚠️ La imagen es muy grande. Intenta con /hd normal.' }, { quoted: msg });
+        await sock.sendMessage(jid, { text: '⚠️ El proceso tardó demasiado. Intenta con /hd.' }, { quoted: msg });
       } else {
-        await sock.sendMessage(jid, { text: getHdErrorMessage(error) }, { quoted: msg });
+        await sock.sendMessage(jid, { text: getHdErrorMessage(error) , hd: true }, { quoted: msg });
       }
     }
     break;
@@ -44164,10 +45639,10 @@ case 'hd8': {
       { quoted: msg }
     );
     try {
-      const inputBuffer = await downloadQuotedImage(msg, jid, sender);
+      const inputBuffer = await downloadQuotedImage(msg, jid, sender, sock);
       const result = await Promise.race([
         prepareHd8Image(inputBuffer),
-        new Promise((_, reject) => setTimeout(() => reject(new Error('TIMEOUT')), 60000))
+        new Promise((_, reject) => setTimeout(() => reject(new Error('TIMEOUT')), 120000))
       ]);
       await sock.sendMessage(
         jid,
@@ -44189,7 +45664,7 @@ case 'hd8': {
       console.error('[HD8 ERROR]', error);
       try { await sock.sendMessage(jid, { delete: __hd8StatusMsg.key }); } catch {}
       if (error && error.message === 'TIMEOUT') {
-        await sock.sendMessage(jid, { text: '⚠️ La imagen es demasiado grande. Intenta con /hd2.' }, { quoted: msg });
+        await sock.sendMessage(jid, { text: '⚠️ El proceso tardó demasiado. Intenta de nuevo o usa /hd2.' }, { quoted: msg });
       } else {
         await sock.sendMessage(jid, { text: getHdErrorMessage(error) }, { quoted: msg });
       }
