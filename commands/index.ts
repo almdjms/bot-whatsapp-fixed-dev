@@ -18,6 +18,7 @@ import { createHandleTopWaifu } from './gacha/topwaifu.js';
 import { createHandleLvl } from './perfil/lvl.js';
 import { createHandleTopken } from './economia/topken.js';
 import { createHandleSticker } from './multimedia/sticker.js';
+import { Client } from '@gradio/client'; // HD_API_CASCADE_V1
 
 export interface CommandCtx {
   sock: any;
