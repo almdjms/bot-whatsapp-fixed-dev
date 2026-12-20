@@ -1,0 +1,303 @@
+﻿// @ts-nocheck
+import axios from 'axios';
+
+function isSafePost(post) {
+  const rating = String(post?.rating || '').trim().toLowerCase();
+  return rating !== 'explicit' && rating !== 'questionable';
+}
+
+export async function getDanbooruImage(name){
+
+  try{
+
+    const tag =
+      name
+      .trim()
+      .toLowerCase()
+      .replace(/\s+/g,'_');
+
+    const url =
+      `https://danbooru.donmai.us/posts.json?tags=${encodeURIComponent(`${tag} rating:safe`)}&limit=25`;
+
+    const response =
+      await axios.get(url);
+
+    if(
+      response.data &&
+      response.data.length > 0
+    ){
+
+      const safePosts = response.data.filter(isSafePost);
+      if (!safePosts.length) return null;
+
+      const item =
+        safePosts[
+          Math.floor(
+            Math.random() *
+            safePosts.length
+          )
+        ];
+
+      return (
+        item.file_url ||
+        item.large_file_url ||
+        item.preview_file_url ||
+        null
+      );
+
+    }
+
+    return null;
+
+  }catch(err){
+
+    console.log(
+      'DANBOORU ERROR:',
+      err.message
+    );
+
+    return null;
+
+  }
+}
+
+export async function getGelbooruApiImageCandidates(name){
+
+    const apiKey =
+      process.env.GELBOORU_API_KEY;
+    const userId =
+      process.env.GELBOORU_USER_ID;
+    const tag =
+      String(name || '')
+        .trim()
+        .toLowerCase()
+        .replace(/\s+/g, '_');
+
+    if (!tag) return null;
+
+    try {
+      const params = {
+        page: 'dapi',
+        s: 'post',
+        q: 'index',
+        json: 1,
+        tags: `${tag} -rating:explicit -rating:questionable`,
+        limit: 50
+      };
+
+      if (apiKey && userId) {
+        params.api_key = apiKey;
+        params.user_id = userId;
+      }
+
+      const response =
+        await axios.get(
+          'https://gelbooru.com/index.php',
+          {
+            timeout: 15000,
+            params,
+            headers: {
+              'User-Agent': 'BotWhatsApp/1.0'
+            }
+          }
+        );
+
+      const posts =
+        Array.isArray(response.data)
+          ? response.data
+          : response.data?.post || [];
+
+      return posts
+        .filter(isSafePost)
+        .sort(() => Math.random() - 0.5)
+        .flatMap(item => [
+          item.file_url,
+          item.sample_url,
+          item.preview_url
+        ])
+        .filter(Boolean);
+    } catch (error) {
+      console.error(
+        'GELBOORU ERROR:',
+        error?.message || error
+      );
+
+      // Gelbooru requires API credentials for some deployments. Keep the
+      // command usable with a safe Danbooru fallback when that API rejects us.
+      try {
+        const fallback =
+          await axios.get(
+            'https://danbooru.donmai.us/posts.json',
+            {
+              timeout: 15000,
+              params: {
+                tags: `${tag} rating:safe`,
+                limit: 50
+              }
+            }
+          );
+
+        return (Array.isArray(fallback.data) ? fallback.data : [])
+          .filter(isSafePost)
+          .sort(() => Math.random() - 0.5)
+          .flatMap(item => [
+            item.file_url,
+            item.large_file_url,
+            item.preview_file_url
+          ])
+          .filter(Boolean);
+      } catch (fallbackError) {
+        console.error(
+          'SAFE IMAGE FALLBACK ERROR:',
+          fallbackError?.message || fallbackError
+        );
+        return null;
+      }
+    }
+}
+
+export async function getGelbooruApiImage(name){
+    const candidates =
+      await getGelbooruApiImageCandidates(name);
+
+    return candidates?.[0] || null;
+}
+
+export async function downloadImage(imageUrl, referer = 'https://gelbooru.com/'){
+
+  if (!imageUrl) return null;
+
+  try {
+    const response =
+      await axios.get(
+        imageUrl,
+        {
+          responseType: 'arraybuffer',
+          timeout: 20000,
+          maxContentLength: 15 * 1024 * 1024,
+          headers: {
+            'User-Agent': 'BotWhatsApp/1.0',
+            Referer: referer,
+            Accept: 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8'
+          }
+        }
+      );
+
+    const contentType =
+      String(
+        response.headers['content-type'] || ''
+      )
+        .split(';')[0]
+        .toLowerCase();
+
+    const buffer =
+      Buffer.from(response.data);
+
+    const isImageContent =
+      contentType.startsWith('image/') ||
+      buffer.subarray(0, 3).equals(Buffer.from([0xff, 0xd8, 0xff])) ||
+      buffer.subarray(0, 8).equals(Buffer.from([
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a
+      ])) ||
+      buffer.subarray(0, 4).toString() === 'RIFF' ||
+      buffer.subarray(0, 4).toString() === 'GIF8';
+
+    const mimetype =
+      contentType.startsWith('image/')
+        ? contentType
+        : buffer.subarray(0, 3).equals(Buffer.from([0xff, 0xd8, 0xff]))
+          ? 'image/jpeg'
+          : buffer.subarray(0, 8).equals(Buffer.from([
+              0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a
+            ]))
+            ? 'image/png'
+            : buffer.subarray(0, 4).toString() === 'RIFF'
+              ? 'image/webp'
+              : buffer.subarray(0, 4).toString() === 'GIF8'
+                ? 'image/gif'
+                : '';
+
+    if (!buffer.length || !isImageContent) {
+      console.warn(
+        'IMAGE DOWNLOAD: la respuesta no es una imagen vÃ¡lida',
+        contentType
+      );
+      return null;
+    }
+
+    return {
+      buffer,
+      mimetype
+    };
+  } catch (error) {
+    console.error(
+      'IMAGE DOWNLOAD ERROR:',
+      error?.message || error
+    );
+    return null;
+  }
+}
+
+export async function downloadGelbooruImage(imageUrl) {
+  return downloadImage(imageUrl, 'https://gelbooru.com/');
+}
+
+export async function downloadDanbooruImage(imageUrl) {
+  return downloadImage(imageUrl, 'https://danbooru.donmai.us/');
+}
+
+// Compatibilidad con llamadas antiguas: histÃ³ricamente esta funciÃ³n consultaba Danbooru.
+export async function getGelbooruImage(name) {
+  const candidates =
+    await getGelbooruApiImageCandidates(name);
+
+  if (candidates?.length) {
+    return candidates[0];
+  }
+
+  return getDanbooruImage(name);
+}
+
+
+export async function searchDanbooruTags(query){
+
+try{
+
+const clean =
+  String(query || '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, '_');
+
+if (!clean) return [];
+
+const exactUrl =
+  `https://danbooru.donmai.us/tags.json?search[name]=${encodeURIComponent(clean)}`;
+
+const exactRes =
+  await axios.get(exactUrl);
+
+const exactTags =
+  exactRes.data || [];
+
+if (exactTags.length){
+
+  return exactTags;
+
+}
+
+const searchUrl =
+  `https://danbooru.donmai.us/tags.json?search[name_matches]=*${encodeURIComponent(clean)}*&limit=10`;
+
+const searchRes =
+  await axios.get(searchUrl);
+
+return searchRes.data || [];
+
+}catch{
+
+return [];
+
+}
+
+}

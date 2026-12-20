@@ -1,0 +1,136 @@
+// commands/gacha/rwp.ts
+// /rwp migrado a módulo (Fase 2)
+import type { BotContext } from '../../lib/context.js';
+
+export function createHandleRwp(ctx: BotContext) {
+  const {
+    db,
+    saveDB,
+    initUser,
+    getGroupEconomy,
+    getGroupCooldowns,
+    getPremiumCooldown,
+    hasXPremium,
+    rememberRwResultMessage,
+    buildRwCaption,
+    getCharacterCreatorName,
+    getRandomCharacter,
+    rwMediaRetry,
+    notifyEvents,
+    t,
+    charactersCache,
+  } = ctx;
+
+  return async function handleRwp(
+    sock: any,
+    msg: any,
+    args: string[],
+    groupId: string,
+    sender: string
+  ) {
+    const jid = msg.key.remoteJid;
+    const user = initUser(sender);
+
+    if (!hasXPremium(user)) {
+      return sock.sendMessage(jid, { text: t(sender, 'rwp.xpremium_required') }, { quoted: msg });
+    }
+
+    const RWP_CHANCE = 60;
+
+    const nameArgs =
+      args.length > 1 && /^\d+%?$/.test(String(args[0]))
+        ? args.slice(1)
+        : args;
+
+    const charName = nameArgs.join(' ').trim();
+
+    if (!charName) {
+      return sock.sendMessage(jid, { text: t(sender, 'rwp.usage', { chance: RWP_CHANCE }) }, { quoted: msg });
+    }
+
+    const needle = charName.toLowerCase();
+    const target =
+      charactersCache.find((c: any) => String(c.name || '').toLowerCase() === needle) ||
+      charactersCache.find((c: any) => String(c.name || '').toLowerCase().includes(needle));
+
+    if (!target) {
+      return sock.sendMessage(jid, { text: t(sender, 'rwp.not_found') }, { quoted: msg });
+    }
+
+    const wait = getPremiumCooldown(user);
+
+    // RWP_COOLDOWN_PER_GROUP_V2
+    const _rwpCooldowns = getGroupCooldowns(groupId, sender);
+    _rwpCooldowns.rwp ??= 0;
+
+    if (Date.now() - _rwpCooldowns.rwp < wait) {
+      const left = Math.ceil((wait - (Date.now() - _rwpCooldowns.rwp)) / 60000);
+      return sock.sendMessage(jid, { text: t(sender, 'rwp.cooldown', { left }) }, { quoted: msg });
+    }
+
+    let character = Math.random() * 100 < RWP_CHANCE
+      ? target
+      : getRandomCharacter(sender, groupId);
+
+    let imageData = await rwMediaRetry(character, 3);
+
+    if (!imageData && character.key !== target.key) {
+      for (let i = 0; i < 3 && !imageData; i++) {
+        character = getRandomCharacter(sender, groupId);
+        imageData = await rwMediaRetry(character, 2);
+      }
+    }
+
+    if (!imageData) {
+      try {
+        await notifyEvents(
+          sock,
+          '\u274C Error de imagen (/rwp)\n\nPersonaje: ' +
+            character.name +
+            '\nID: ' +
+            character.id +
+            '\nSolicitado por: @' +
+            String(sender).split('@')[0],
+          [sender]
+        );
+      } catch (e) {}
+
+      return sock.sendMessage(jid, { text: t(sender, 'rwp.image_error', { id: character.id }) }, { quoted: msg });
+    }
+
+    _rwpCooldowns.rwp = Date.now();
+    saveDB();
+
+    const claimEntry = character.claimedBy?.[groupId];
+    const alreadyClaimed = claimEntry ? claimEntry.user : null;
+
+    const economy = getGroupEconomy(groupId, sender);
+    economy.lastClaim = {
+      id: character.id,
+      key: character.key,
+      name: character.name,
+      anime: character.anime,
+      gender: character.gender,
+      value: character.value,
+      rarity: character.rarity,
+      claimed: !!alreadyClaimed,
+      claimedBy: alreadyClaimed,
+      timestamp: Date.now(),
+      invoker: sender,
+    };
+    saveDB();
+
+    const creatorName = getCharacterCreatorName(character);
+    const estadoTxt = alreadyClaimed
+      ? (db.users?.[alreadyClaimed]?.name || alreadyClaimed.split('@')[0])
+      : 'Libre';
+
+    const rwpResult = await sock.sendMessage(
+      jid,
+      { ...imageData, caption: buildRwCaption(character, estadoTxt, creatorName, sender) },
+      { quoted: msg }
+    );
+
+    rememberRwResultMessage(jid, rwpResult);
+  };
+}

@@ -1,0 +1,688 @@
+?// @ts-nocheck
+import fs from 'fs';
+import path from 'path';
+import crypto from 'crypto';
+
+const BASE_DIR = path.join(process.cwd(), 'manual-tags');
+const IMAGES_DIR = path.join(BASE_DIR, 'images');
+const TAGS_FILE = path.join(BASE_DIR, 'tags.json');
+
+fs.mkdirSync(IMAGES_DIR, { recursive: true });
+
+function loadTags() {
+  try {
+    if (!fs.existsSync(TAGS_FILE)) {
+      fs.writeFileSync(
+        TAGS_FILE,
+        '{}',
+        'utf8'
+      );
+      return {};
+    }
+
+    const data =
+      JSON.parse(
+        fs.readFileSync(
+          TAGS_FILE,
+          'utf8'
+        )
+      );
+
+    return data && typeof data === 'object'
+      ? data
+      : {};
+  } catch (error) {
+    console.error(
+      '[MANUAL-TAGS] Error leyendo tags.json:',
+      error?.message || error
+    );
+
+    return {};
+  }
+}
+
+let manualTags = loadTags();
+
+function saveTags() {
+  const tempFile =
+    `${TAGS_FILE}.tmp`;
+
+  fs.writeFileSync(
+    tempFile,
+    JSON.stringify(
+      manualTags,
+      null,
+      2
+    ),
+    'utf8'
+  );
+
+  fs.renameSync(
+    tempFile,
+    TAGS_FILE
+  );
+}
+
+export function normalizeManualTag(value) {
+  return String(value || '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, '_')
+    .replace(/[^a-z0-9_-]/g, '');
+}
+
+export function getManualTag(tag) {
+  return manualTags[
+    normalizeManualTag(tag)
+  ] || null;
+}
+
+export function createManualTag(
+  tag,
+  source
+) {
+  const normalizedTag =
+    normalizeManualTag(tag);
+
+  const normalizedSource =
+    String(source || '').trim();
+
+  if (!normalizedTag) {
+    return {
+      ok: false,
+      reason: 'invalid_tag'
+    };
+  }
+
+  if (!normalizedSource) {
+    return {
+      ok: false,
+      reason: 'invalid_source'
+    };
+  }
+
+  if (manualTags[normalizedTag]) {
+    return {
+      ok: false,
+      reason: 'exists',
+      tag: normalizedTag
+    };
+  }
+
+  manualTags[normalizedTag] = {
+    source: normalizedSource,
+    images: [],
+    createdAt: Date.now()
+  };
+
+  fs.mkdirSync(
+    path.join(
+      IMAGES_DIR,
+      normalizedTag
+    ),
+    { recursive: true }
+  );
+
+  saveTags();
+
+  return {
+    ok: true,
+    tag: normalizedTag,
+    source: normalizedSource
+  };
+}
+
+export async function addManualTagImages(
+  tag,
+  buffers
+) {
+  const normalizedTag =
+    normalizeManualTag(tag);
+
+  const entry =
+    manualTags[normalizedTag];
+
+  if (!entry) {
+    return {
+      ok: false,
+      reason: 'not_found'
+    };
+  }
+
+  const imageList =
+    Array.isArray(entry.images)
+      ? entry.images
+      : [];
+
+  const available =
+    Math.max(
+      0,
+      30 - imageList.length
+    );
+
+  if (!available) {
+    return {
+      ok: false,
+      reason: 'limit',
+      added: 0,
+      skipped: buffers?.length || 0,
+      total: imageList.length
+    };
+  }
+
+  const directory =
+    path.join(
+      IMAGES_DIR,
+      normalizedTag
+    );
+
+  fs.mkdirSync(
+    directory,
+    { recursive: true }
+  );
+
+  let added = 0;
+  let duplicated = 0;
+
+  const existingHashes =
+    new Set(
+      imageList
+        .map(
+          image => image?.sha256
+        )
+        .filter(Boolean)
+    );
+
+  for (
+    const buffer of
+    Array.isArray(buffers)
+      ? buffers
+      : []
+  ) {
+    if (
+      added >= available ||
+      !Buffer.isBuffer(buffer) ||
+      !buffer.length
+    ) {
+      break;
+    }
+
+    const sha256 =
+      crypto
+        .createHash('sha256')
+        .update(buffer)
+        .digest('hex');
+
+    if (
+      existingHashes.has(sha256)
+    ) {
+      duplicated++;
+      continue;
+    }
+
+    const number =
+      imageList.length + 1;
+
+    const fileName =
+      String(number)
+        .padStart(3, '0') +
+      '.jpg';
+
+    const filePath =
+      path.join(
+        directory,
+        fileName
+      );
+
+    fs.writeFileSync(
+      filePath,
+      buffer
+    );
+
+    imageList.push({
+      file: fileName,
+      sha256,
+      addedAt: Date.now()
+    });
+
+    existingHashes.add(sha256);
+    added++;
+  }
+
+  entry.images =
+    imageList.slice(0, 30);
+
+  saveTags();
+
+  return {
+    ok: true,
+    added,
+    duplicated,
+    skipped:
+      Math.max(
+        0,
+        (buffers?.length || 0) -
+        added -
+        duplicated
+      ),
+    total: entry.images.length,
+    limitReached:
+      entry.images.length >= 30
+  };
+}
+
+
+const TEMP_DIR = path.join(
+  BASE_DIR,
+  'temp'
+);
+
+const manualTagPending = new Map();
+
+fs.mkdirSync(
+  TEMP_DIR,
+  { recursive: true }
+);
+
+function manualTagGroupKey(jid) {
+  return String(jid || '').trim();
+}
+
+function manualTagUserKey(sender) {
+  return String(sender || '').trim();
+}
+
+function getImageContext(msg) {
+  const image =
+    msg?.message?.imageMessage;
+
+  const context =
+    image?.contextInfo ||
+    msg?.message?.messageContextInfo ||
+    null;
+
+  const association =
+    context?.messageAssociation ||
+    null;
+
+  const isAlbum =
+    Number(
+      association?.associationType
+    ) === 1;
+
+  const parent =
+    isAlbum
+      ? association?.parentMessageKey || null
+      : null;
+
+  const parentId =
+    parent?.id ||
+    null;
+
+  return {
+    parentId: parentId
+      ? String(parentId)
+      : null,
+    associationType:
+      Number(
+        association?.associationType
+      ) || 0,
+    messageIndex:
+      Number(
+        association?.messageIndex
+      ) || null
+  };
+}
+
+export async function captureManualTagImage(
+  msg,
+  jid,
+  sender,
+  downloadMediaMessage
+) {
+  try {
+    if (
+      !msg?.message?.imageMessage ||
+      !jid ||
+      !sender ||
+      typeof downloadMediaMessage !== 'function'
+    ) {
+      return false;
+    }
+
+    const messageId =
+      msg?.key?.id;
+
+    if (!messageId) {
+      return false;
+    }
+
+    const groupKey =
+      manualTagGroupKey(jid);
+
+    const userKey =
+      manualTagUserKey(sender);
+
+    const mapKey =
+      `${groupKey}|${userKey}`;
+
+    const imageInfo =
+      getImageContext(msg);
+
+    const buffer =
+      await downloadMediaMessage(
+        msg,
+        'buffer',
+        {}
+      );
+
+    if (
+      !Buffer.isBuffer(buffer) ||
+      !buffer.length
+    ) {
+      return false;
+    }
+
+    const userDir =
+      path.join(
+        TEMP_DIR,
+        encodeURIComponent(groupKey),
+        encodeURIComponent(userKey)
+      );
+
+    fs.mkdirSync(
+      userDir,
+      { recursive: true }
+    );
+
+    const fileName =
+      `${String(messageId).replace(/[^a-zA-Z0-9_-]/g, '_')}.jpg`;
+
+    const filePath =
+      path.join(
+        userDir,
+        fileName
+      );
+
+    fs.writeFileSync(
+      filePath,
+      buffer
+    );
+
+    const record = {
+      messageId: String(messageId),
+      jid: groupKey,
+      sender: userKey,
+      parentId: imageInfo.parentId,
+      associationType:
+        imageInfo.associationType,
+      messageIndex:
+        imageInfo.messageIndex,
+      filePath,
+      time: Date.now(),
+      used: false
+    };
+
+    const existing =
+      manualTagPending.get(mapKey) || [];
+
+    existing.push(record);
+
+    const cutoff =
+      Date.now() - 300000;
+
+    const fresh =
+      existing.filter(
+        item =>
+          !item.used &&
+          item.time >= cutoff &&
+          fs.existsSync(item.filePath)
+      );
+
+    manualTagPending.set(
+      mapKey,
+      fresh.slice(-50)
+    );
+
+    return true;
+  } catch (error) {
+    console.log(
+      '[MANUAL-TAGS] Error capturando imagen:',
+      error?.message || error
+    );
+
+    return false;
+  }
+}
+
+export function getManualTagPendingImages(
+  msg,
+  jid,
+  sender
+) {
+  const groupKey =
+    manualTagGroupKey(jid);
+
+  const userKey =
+    manualTagUserKey(sender);
+
+  const mapKey =
+    `${groupKey}|${userKey}`;
+
+  const pending =
+    manualTagPending.get(mapKey) || [];
+
+  console.log(
+    '[MANUAL-TAGS] ADD FTTAG DIAG:',
+    'jid=', groupKey,
+    'sender=', userKey,
+    'pending=', pending.length,
+    'pendingIds=', pending.map(item => ({
+      messageId: item.messageId,
+      parentId: item.parentId,
+      associationType: item.associationType,
+      messageIndex: item.messageIndex,
+      used: item.used
+    }))
+  );
+
+  const quotedInfo =
+    msg?.message?.extendedTextMessage?.contextInfo ||
+    msg?.message?.imageMessage?.contextInfo ||
+    msg?.message?.videoMessage?.contextInfo ||
+    null;
+
+  const quotedId =
+    quotedInfo?.stanzaId
+      ? String(quotedInfo.stanzaId)
+      : null;
+
+  console.log(
+    '[MANUAL-TAGS] QUOTE DIAG:',
+    'stanzaId=', quotedInfo?.stanzaId || null,
+    'quotedParticipant=', quotedInfo?.participant || null,
+    'quotedRemoteJid=', quotedInfo?.remoteJid || null,
+    'quotedMessageId=', quotedId
+  );
+
+  if (!quotedId) {
+    return {
+      ok: false,
+      reason: 'no_quote'
+    };
+  }
+
+  const reference =
+    pending.find(
+      item =>
+        item.messageId === quotedId
+    ) ||
+    pending.find(
+      item =>
+        item.parentId === quotedId
+    );
+
+  if (!reference) {
+    return {
+      ok: false,
+      reason: 'image_not_pending'
+    };
+  }
+
+  let selected;
+
+  if (
+    reference.parentId
+  ) {
+    selected =
+      pending.filter(
+        item =>
+          item.parentId ===
+            reference.parentId &&
+          item.jid === groupKey &&
+          item.sender === userKey &&
+          !item.used
+      );
+  } else {
+    selected = [reference];
+  }
+
+  selected =
+    selected.filter(
+      item =>
+        fs.existsSync(
+          item.filePath
+        )
+    );
+
+  if (!selected.length) {
+    return {
+      ok: false,
+      reason: 'image_not_pending'
+    };
+  }
+
+  return {
+    ok: true,
+    images: selected,
+    parentId:
+      reference.parentId
+  };
+}
+
+export function consumeManualTagImages(
+  images
+) {
+  for (const item of images || []) {
+    item.used = true;
+
+    try {
+      if (
+        item.filePath &&
+        fs.existsSync(item.filePath)
+      ) {
+        fs.unlinkSync(
+          item.filePath
+        );
+      }
+    } catch (error) {
+      console.log(
+        '[MANUAL-TAGS] Error eliminando temporal:',
+        error?.message || error
+      );
+    }
+  }
+
+  for (
+    const [
+      key,
+      items
+    ] of manualTagPending
+  ) {
+    const remaining =
+      items.filter(
+        item =>
+          !item.used &&
+          fs.existsSync(item.filePath)
+      );
+
+    if (remaining.length) {
+      manualTagPending.set(
+        key,
+        remaining
+      );
+    } else {
+      manualTagPending.delete(key);
+    }
+  }
+}
+
+export function deleteManualTag(tag, source) {
+  const normalizedTag =
+    normalizeManualTag(tag);
+
+  const normalizedSource =
+    String(source || '').trim();
+
+  const entry =
+    manualTags[normalizedTag];
+
+  if (!entry) {
+    return {
+      ok: false,
+      reason: 'not_found'
+    };
+  }
+
+  if (
+    String(entry.source || '').trim() !==
+    normalizedSource
+  ) {
+    return {
+      ok: false,
+      reason: 'source_mismatch'
+    };
+  }
+
+  const directory =
+    path.join(
+      IMAGES_DIR,
+      normalizedTag
+    );
+
+  try {
+    if (fs.existsSync(directory)) {
+      fs.rmSync(
+        directory,
+        {
+          recursive: true,
+          force: true
+        }
+      );
+    }
+  } catch (error) {
+    console.error(
+      '[MANUAL-TAGS] Error eliminando imágenes:',
+      error?.message || error
+    );
+
+    return {
+      ok: false,
+      reason: 'delete_images_failed'
+    };
+  }
+
+  delete manualTags[normalizedTag];
+
+  saveTags();
+
+  return {
+    ok: true,
+    tag: normalizedTag,
+    source: normalizedSource
+  };
+}
+
+export function listManualTags() {
+  return manualTags;
+}

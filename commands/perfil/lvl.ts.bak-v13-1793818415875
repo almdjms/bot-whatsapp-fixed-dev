@@ -1,0 +1,44 @@
+// commands/perfil/lvl.ts
+import type { BotContext } from '../../lib/context.js';
+
+export function createHandleLvl(ctx: BotContext) {
+  const { db, initUser, xpForLevel } = ctx as any;
+
+  return async function handleLvl(sock: any, jid: string, msg: any, sender: string) {
+    const user = initUser(sender, msg.pushName);
+    const xp = user.xp || 0;
+    const level = user.level || 1;
+    const currentLevelXp = xpForLevel(level);
+    const nextLevelXp = xpForLevel(level + 1);
+    const xpInLevel = Math.max(0, xp - currentLevelXp);
+    const xpNeeded = nextLevelXp - currentLevelXp;
+    const progress = Math.max(0, Math.floor((xpInLevel / xpNeeded) * 100));
+
+    const topOrden = Object.entries(db.users || {}).sort((a: any, b: any) => {
+      const la = a[1].level || 0;
+      const lb = b[1].level || 0;
+      if (lb !== la) return lb - la;
+      return (b[1].xp || 0) - (a[1].xp || 0);
+    });
+    const rankLvl = topOrden.findIndex(([id]: any) => id === sender) + 1;
+    const topPageLvl = Math.max(1, Math.ceil(rankLvl / 10));
+
+    const nf = (n: any) => Number(n || 0).toLocaleString('en-US');
+    const estiloNombre = (s: any) => [...String(s || 'Usuario')].map(c => {
+      const n = c.charCodeAt(0);
+      if (n >= 65 && n <= 90) return String.fromCodePoint(0x1D468 + n - 65);
+      if (n >= 97 && n <= 122) return String.fromCodePoint(0x1D482 + n - 97);
+      return c;
+    }).join('');
+
+    const text =
+      "➩ `" + estiloNombre(user.name) + " ও`\n\n" +
+      "✶ ᴛιvᴇʟ ➛ `" + level + "`\n" +
+      "∞ ᴇxρᴇrιᴇᴛᴘια ➛ `" + nf(xp) + "`\n" +
+      "✧ ρrogrᴇѕo ➛ `" + nf(xpInLevel) + " ↹ " + nf(xpNeeded) + " (" + progress + "%)`\n" +
+      "≛ ρᴠᴇѕтo ➛ `" + rankLvl + " /top " + topPageLvl + "`\n\n" +
+      "⚘ ᴘoຕɴᴛᑯo⏳½ totɴꙆᴇ⏳½ `" + nf(user.totalCommands) + "`";
+
+    await sock.sendMessage(jid, { text }, { quoted: msg });
+  };
+}
