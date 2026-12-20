@@ -19171,6 +19171,7 @@ export async function handleHarem(sock, msg, groupId, sender, args, mentioned) {
       msg.message?.imageMessage?.contextInfo ||
       msg.message?.videoMessage?.contextInfo ||
       msg.message?.documentMessage?.contextInfo ||
+      msg.message?.contextInfo ||
       null;
     if (__hCtx?.participant) {
       __haremQuotedTarget = __hCtx.participant;
@@ -19181,6 +19182,20 @@ export async function handleHarem(sock, msg, groupId, sender, args, mentioned) {
     if (__hMent.length) __haremMentionTarget = __hMent[0];
   }
   let target = __haremQuotedTarget || __haremMentionTarget || (mentioned.length ? mentioned[0] : null) || sender;
+  // HAREM_QUOTED_TARGET_V7: si target es @lid y no hay harem, intentar resolver
+  if (target && String(target).endsWith('@lid') && !(db.groups[groupId]?.harems?.[target])) {
+    try {
+      const __resolved = (typeof resolveLid === 'function') ? resolveLid(target) : null;
+      if (__resolved && db.groups[groupId]?.harems?.[__resolved]) target = __resolved;
+      else {
+        // probar por número (sin @)
+        const __num = String(target).replace(/@.*$/, '');
+        const __found = Object.keys(db.groups[groupId]?.harems || {}).find(k => String(k).replace(/@.*$/, '') === __num);
+        if (__found) target = __found;
+      }
+    } catch {}
+  }
+  console.log('[HAREM TARGET]', target, '| quoted:', __haremQuotedTarget, '| mention:', __haremMentionTarget, '| mentioned0:', mentioned.length ? mentioned[0] : null, '| sender:', sender);
   const harem = db.groups[groupId]?.harems?.[target] || [];
   
   // HAREM_LAZY_CLEAN_V1: auto-repara entradas desincronizadas al visualizar
@@ -28306,6 +28321,333 @@ process.on('unhandledRejection', err => {
  * WEB AVATAR SERVER
  * Mini servidor para que la web obtenga fotos de perfil
  * ============================================================ */
+/* ============================================================
+ * WEB_SUBBOT_API_V2
+ * API para que la web (M-Y-P-Y Bot Manager) vincule subbots reales.
+ *  - Auth: ID token de Firebase verificado en el servidor (firma RS256
+ *    contra las claves publicas de Google; no necesita firebase-admin).
+ *  - POST /api/subbot/pair   { phone, name }  -> { ok, code, phone }
+ *  - GET  /api/subbot/status?phone=...        -> { ok, state }
+ *  - GET  /api/subbot/list                    -> { ok, bots: [...] }
+ * Usa el mismo createSubBot() que el comando /code.
+ * ============================================================ */
+const __WEB_FB_PROJECT = process.env.MYPY_FIREBASE_PROJECT || 'mio-haimiya';
+const __WEB_FB_JWK_URL = 'https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com';
+let __webFbKeys = { keys: JSON.parse('[]'), exp: 0, at: 0 };
+const __webPairPending = new Map();
+const __webPairHits = new Map();
+
+function __webJson(res, status, body) {
+  res.statusCode = status;
+  res.end(JSON.stringify(body));
+}
+
+function __webRate(key, max, windowMs) {
+  const now = Date.now();
+  const arr = (__webPairHits.get(key) || []).filter(t => now - t < windowMs);
+  if (arr.length >= max) {
+    __webPairHits.set(key, arr);
+    return false;
+  }
+  arr.push(now);
+  __webPairHits.set(key, arr);
+  return true;
+}
+
+async function __webFbKeysGet(force) {
+  const now = Date.now();
+  if (!force && __webFbKeys.keys.length && now < __webFbKeys.exp) return __webFbKeys.keys;
+  if (force && now - __webFbKeys.at < 60000) return __webFbKeys.keys;
+  const r = await fetch(__WEB_FB_JWK_URL);
+  if (!r.ok) throw new Error('No se pudieron obtener las claves de Firebase');
+  const j = await r.json();
+  const m = /max-age=(\d+)/.exec(r.headers.get('cache-control') || '');
+  __webFbKeys = { keys: j.keys || [], exp: now + (m ? Number(m[1]) : 3600) * 1000, at: now };
+  return __webFbKeys.keys;
+}
+
+async function __webVerifyIdToken(token) {
+  const parts = String(token || '').split('.');
+  if (parts.length !== 3) throw new Error('Token invalido');
+  const header = JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf8'));
+  const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
+  if (header.alg !== 'RS256' || !header.kid) throw new Error('Token invalido');
+  let jwk = (await __webFbKeysGet(false)).find(k => k.kid === header.kid);
+  if (!jwk) jwk = (await __webFbKeysGet(true)).find(k => k.kid === header.kid);
+  if (!jwk) throw new Error('Clave de token desconocida');
+  const valid = crypto.createVerify('RSA-SHA256')
+    .update(parts[0] + '.' + parts[1])
+    .verify(crypto.createPublicKey({ key: jwk, format: 'jwk' }), Buffer.from(parts[2], 'base64url'));
+  if (!valid) throw new Error('Firma invalida');
+  const now = Math.floor(Date.now() / 1000);
+  if (payload.aud !== __WEB_FB_PROJECT) throw new Error('Audiencia invalida');
+  if (payload.iss !== 'https://securetoken.google.com/' + __WEB_FB_PROJECT) throw new Error('Emisor invalido');
+  if (typeof payload.sub !== 'string' || !payload.sub || payload.sub.length > 128) throw new Error('Sujeto invalido');
+  if (!payload.exp || payload.exp < now) throw new Error('Token vencido');
+  if (payload.iat && payload.iat > now + 60) throw new Error('Token invalido');
+  return payload;
+}
+
+async function __webAuth(req) {
+  const m = /^Bearer\s+(.+)$/i.exec(String(req.headers['authorization'] || ''));
+  if (!m) return null;
+  try {
+    return await __webVerifyIdToken(m[1].trim());
+  } catch (e) {
+    return null;
+  }
+}
+
+function __webReadBody(req) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+    let tooBig = false;
+    req.on('data', c => {
+      size += c.length;
+      if (size > 4096) { tooBig = true; return; }
+      chunks.push(c);
+    });
+    req.on('end', () => {
+      if (tooBig) return reject(new Error('Solicitud demasiado grande'));
+      try {
+        resolve(chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {});
+      } catch (e) {
+        reject(new Error('JSON invalido'));
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+function __webBotState(phone) {
+  const live = globalThis.SUBBOT_SOCKETS && globalThis.SUBBOT_SOCKETS.get
+    ? globalThis.SUBBOT_SOCKETS.get(String(phone))
+    : null;
+  if (live && live.user) {
+    __webPairPending.delete(phone);
+    return 'connected';
+  }
+  const pend = __webPairPending.get(phone);
+  if (pend && Date.now() - pend.startedAt > 10 * 60 * 1000) __webPairPending.delete(phone);
+  const rec = db.subBots && db.subBots[phone];
+  // createSubBot crea el registro con status "connecting" ANTES de que el usuario
+  // ingrese el codigo; solo cuenta como vinculado cuando deja de estar en "connecting".
+  if (rec && rec.status && rec.status !== 'connecting') return 'registered';
+  if (__webPairPending.has(phone) || rec) return 'pending';
+  return 'none';
+}
+
+async function __webPair(req, res, user) {
+  let body;
+  try {
+    body = await __webReadBody(req);
+  } catch (e) {
+    return __webJson(res, 400, { ok: false, error: 'Solicitud invalida.' });
+  }
+
+  const phone = String(body.phone || '').replace(/\D/g, '');
+  const name = String(body.name || '').replace(/[\u0000-\u001f<>]/g, '').trim().slice(0, 32);
+  if (phone.length < 8 || phone.length > 15) {
+    return __webJson(res, 400, { ok: false, error: 'Numero invalido. Incluye el codigo de pais (8 a 15 digitos).' });
+  }
+  if (!name) return __webJson(res, 400, { ok: false, error: 'Escribe un nombre para tu subbot.' });
+
+  if (!__webRate('uid:' + user.sub, 3, 10 * 60 * 1000)) {
+    return __webJson(res, 429, { ok: false, error: 'Demasiados intentos. Espera unos minutos.' });
+  }
+  if (!__webRate('phone:' + phone, 2, 2 * 60 * 1000)) {
+    return __webJson(res, 429, { ok: false, error: 'Ya pediste un codigo para ese numero hace poco. Espera un par de minutos.' });
+  }
+
+  const mainSock = globalThis.MAIN_BOT_SOCK;
+  if (!mainSock || !mainSock.user) {
+    return __webJson(res, 503, { ok: false, error: 'El bot principal no esta conectado ahora mismo.' });
+  }
+
+  db.subBots = db.subBots || {};
+  db.webSubbotOwners = db.webSubbotOwners || {};
+  const MAX = typeof MAX_BOTS === 'number' ? MAX_BOTS : 5;
+
+  if (db.subBots[phone]) {
+    const st = db.subBots[phone].status || 'desconocido';
+    return __webJson(res, 409, { ok: false, error: 'Ya existe un registro de subbot para ese numero (estado: ' + st + '). Si quedo a medias, reinicia el bot o eliminalo antes de intentarlo de nuevo.' });
+  }
+  if (__webBotState(phone) === 'pending') {
+    return __webJson(res, 409, { ok: false, error: 'Ya hay una vinculacion en curso para ese numero.' });
+  }
+  if (Object.keys(db.subBots).length + __webPairPending.size >= MAX) {
+    return __webJson(res, 409, { ok: false, error: 'Limite maximo de ' + MAX + ' subbots alcanzado.' });
+  }
+
+  const dmJid = phone + '@s.whatsapp.net';
+  let ownerId = dmJid;
+  try {
+    const found = await mainSock.onWhatsApp(phone + '@s.whatsapp.net');
+    const hitItem = found && found.find(item => item && item.exists);
+    if (!hitItem) {
+      return __webJson(res, 404, { ok: false, error: 'Ese numero no existe en WhatsApp.' });
+    }
+    // En grupos WhatsApp identifica a las personas por LID: se guarda como duenio igual que /code.
+    if (hitItem.lid) ownerId = String(hitItem.lid);
+  } catch (e) {
+    console.log('[WEB-SUBBOT] onWhatsApp fallo, se continua:', e && e.message);
+  }
+  let settled = false;
+  let resolveCode;
+  let rejectCode;
+  const codePromise = new Promise((rs, rj) => { resolveCode = rs; rejectCode = rj; });
+
+  // Socket "intermedio": captura el codigo que createSubBot manda por chat
+  // y lo devuelve a la web. Todo lo demas pasa al chat privado del usuario.
+  const shim = new Proxy(mainSock, {
+    get(target, prop) {
+      if (prop === 'sendMessage') {
+        return async (to, content, opts) => {
+          const text = String((content && (content.text || content.caption)) || '');
+          const hit = /\b([A-Z0-9]{4})-([A-Z0-9]{4})\b/.exec(text)
+            || /^[\s*_\x60~>]*([A-Z0-9]{4})([A-Z0-9]{4})[\s*_\x60~]*$/m.exec(text);
+          if (hit && !settled) {
+            settled = true;
+            resolveCode(hit[1] + '-' + hit[2]);
+            return { key: { id: 'web-code' } };
+          }
+          if (!settled && /^\s*(❌|⚠️)/.test(text)) {
+            settled = true;
+            rejectCode(new Error(text.replace(/[*_>\x60]/g, '').replace(/^\s*(❌|⚠️)\s*/, '').trim().slice(0, 200)));
+            return { key: { id: 'web-error' } };
+          }
+          // pairing.ts edita su mensaje cada segundo (cuenta regresiva) y repite el codigo:
+          // para la web eso no se reenvia al chat del usuario.
+          if (content && (content.edit || (hit && settled))) return { key: { id: 'web-dropped' } };
+          let out = content;
+          if (content && content.text && ownerId !== dmJid) {
+            out = Object.assign({}, content, {
+              text: content.text.split('@' + ownerId.split('@')[0]).join('@' + phone),
+              mentions: [dmJid]
+            });
+          }
+          const extra = opts ? Object.assign({}, opts, { quoted: undefined }) : undefined;
+          return target.sendMessage(dmJid, out, extra);
+        };
+      }
+      const value = Reflect.get(target, prop, target);
+      return typeof value === 'function' ? value.bind(target) : value;
+    }
+  });
+
+  __webPairPending.set(phone, { uid: user.sub, startedAt: Date.now() });
+
+  const run = (async () => {
+    try {
+      const subSock = await createSubBot({
+        sock: shim,
+        jid: dmJid,
+        phone,
+        sender: ownerId,
+        pairingMethod: 'code',
+        role: 'Sub',
+        ownerUser: ownerId,
+        db,
+        saveDB
+      });
+      if (!settled && !subSock) {
+        settled = true;
+        rejectCode(new Error('El bot no pudo iniciar la vinculacion.'));
+      }
+    } catch (e) {
+      if (!settled) {
+        settled = true;
+        rejectCode(e);
+      } else {
+        console.error('[WEB-SUBBOT] Error posterior a generar el codigo:', e);
+      }
+    }
+  })();
+  run.catch(() => {});
+
+  let timer;
+  try {
+    const code = await Promise.race([
+      codePromise,
+      new Promise((_, rj) => { timer = setTimeout(() => rj(new Error('timeout')), 90000); })
+    ]);
+    clearTimeout(timer);
+    db.webSubbotOwners[phone] = {
+      uid: user.sub,
+      email: user.email || null,
+      name,
+      createdAt: Date.now()
+    };
+    saveDB();
+    console.log('[WEB-SUBBOT] Codigo generado para ***' + phone.slice(-4) + ' (uid ' + user.sub.slice(0, 6) + '...)');
+    return __webJson(res, 200, { ok: true, phone, code });
+  } catch (e) {
+    clearTimeout(timer);
+    settled = true;
+    __webPairPending.delete(phone);
+    const msg = e && e.message === 'timeout'
+      ? 'El bot no genero el codigo a tiempo (revisa la consola del bot). Intenta de nuevo en un minuto.'
+      : String((e && e.message) || 'No se pudo generar el codigo.').slice(0, 200);
+    console.error('[WEB-SUBBOT] Fallo al generar codigo:', (e && (e.stack || e.message)) || e);
+    return __webJson(res, 502, { ok: false, error: msg });
+  }
+}
+
+async function __webSubbotApi(req, res, url) {
+  res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+  res.setHeader('Cache-Control', 'no-store');
+  if (req.method === 'OPTIONS') {
+    res.statusCode = 204;
+    return res.end();
+  }
+  try {
+    const user = await __webAuth(req);
+    if (!user) {
+      return __webJson(res, 401, { ok: false, error: 'Inicia sesion con Google para continuar.' });
+    }
+    db.subBots = db.subBots || {};
+    db.webSubbotOwners = db.webSubbotOwners || {};
+
+    if (url.pathname === '/api/subbot/pair' && req.method === 'POST') {
+      return await __webPair(req, res, user);
+    }
+
+    if (url.pathname === '/api/subbot/status' && req.method === 'GET') {
+      const phone = String(url.searchParams.get('phone') || '').replace(/\D/g, '');
+      const owner = db.webSubbotOwners[phone];
+      if (!owner || owner.uid !== user.sub) {
+        return __webJson(res, 404, { ok: false, error: 'Subbot no encontrado.' });
+      }
+      return __webJson(res, 200, { ok: true, phone, name: owner.name, state: __webBotState(phone) });
+    }
+
+    if (url.pathname === '/api/subbot/list' && req.method === 'GET') {
+      const bots = [];
+      let dirty = false;
+      for (const [phone, owner] of Object.entries(db.webSubbotOwners)) {
+        if (!owner || owner.uid !== user.sub) continue;
+        const state = __webBotState(phone);
+        if (state === 'none') {
+          delete db.webSubbotOwners[phone];
+          dirty = true;
+          continue;
+        }
+        bots.push({ phone, name: owner.name, state, createdAt: owner.createdAt });
+      }
+      if (dirty) saveDB();
+      return __webJson(res, 200, { ok: true, bots });
+    }
+
+    return __webJson(res, 404, { ok: false, error: 'Ruta no encontrada.' });
+  } catch (e) {
+    console.error('[WEB-SUBBOT] Error:', e);
+    return __webJson(res, 500, { ok: false, error: 'Error interno del bot.' });
+  }
+}
+/* END WEB_SUBBOT_API */
+
 const AVATAR_PORT = 3001;
 
 http.createServer(async (req, res) => {
@@ -28314,6 +28656,7 @@ http.createServer(async (req, res) => {
 
   try {
     const url = new URL(req.url, 'http://localhost:' + AVATAR_PORT);
+    if (url.pathname.startsWith('/api/subbot/')) { return await __webSubbotApi(req, res, url); } // WEB_SUBBOT_API_V1
 
    // Ruta para enviar codigo por WhatsApp
 if (url.pathname === '/send-wa-code') {
@@ -47061,6 +47404,43 @@ async function handleGithubAtc(sock, msg, jid, sender, args) {
 
 
       case 'githubatc': await handleGithubAtc(sock, msg, jid, sender, args); break;
+      
+// GITHUBLINK_V1: /githublink — muestra la URL del repositorio
+// GITHUBLINK_V2: imagen GitHub + URL, permiso owner/Sr. Owner
+async function handleGithubLink(sock, msg, jid, sender) {
+  // Permitido: owner principal o secondary owner con rango Sr. Owner
+  let __allowed = (typeof isMainOwnerId === 'function' && isMainOwnerId(sender));
+  if (!__allowed && typeof isSecondaryOwnerId === 'function' && isSecondaryOwnerId(sender)) {
+    let __rank = '';
+    try { __rank = (typeof __getSecondaryRank === 'function') ? __getSecondaryRank(sender) : ''; } catch {}
+    const __rankKey = (typeof __normalizeRankKey === 'function')
+      ? __normalizeRankKey(__rank)
+      : String(__rank || '').toLowerCase().replace(/[^a-z]/g, '');
+    if (__rankKey === 'srowner') __allowed = true;
+  }
+  if (!__allowed) {
+    await sock.sendMessage(jid, { text: '❌ Solo el owner principal o un Sr. Owner pueden usar /githublink.' }, { quoted: msg });
+    return;
+  }
+
+  const repoUrl = 'https://github.com/almdjms/bot-whatsapp-fixed-dev';
+  const ogImage = 'https://opengraph.githubassets.com/1/almdjms/bot-whatsapp-fixed-dev';
+  const caption = '📦 *Repositorio del bot:*\n' + repoUrl;
+
+  try {
+    const res = await fetch(ogImage);
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (!buf.length) throw new Error('buffer vacío');
+    await sock.sendMessage(jid, { image: buf, caption }, { quoted: msg });
+  } catch (e) {
+    console.log('[GITHUBLINK] fallo imagen, enviando texto:', e?.message || e);
+    await sock.sendMessage(jid, { text: caption }, { quoted: msg });
+  }
+}
+
+
+      case 'githublink': await handleGithubLink(sock, msg, jid, sender); break;
       case 'datos': await handleDatos(sock, msg, jid, sender, isOwner); break;
       case 'status': await handleStatus(sock, msg); break;
       case 'atc': await handleAtc(sock, msg, args, jid, sender); break;
