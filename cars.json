@@ -1,0 +1,124 @@
+[
+  {
+    "id": 1,
+    "key": "toyota_86",
+    "personaje": "Nazuna Nanakusa",
+    "carName": "Toyota 86",
+    "rarity": "Raro",
+    "price": 25000,
+    "speed": 221,
+    "creator": "39604497432739@lid",
+    "createdAt": 1788741605706,
+    "claimedBy": {
+      "120363411193895055@g.us": "101044071747789@lid",
+      "120363426831300658@g.us": "101044071747789@lid",
+      "120363409894626268@g.us": "39604497432739@lid",
+      "120363425448328055@g.us": "39604497432739@lid",
+      "120363410960244408@g.us": "101044071747789@lid"
+    },
+    "images": [
+      "GACHA_CARS/nazuna nanakusa/toyota_86/1.jpg"
+    ],
+    "acceleration": 200
+  },
+  {
+    "id": 2,
+    "key": "nissan_silvia_s15_spec_r",
+    "personaje": "Hatsune Miku",
+    "carName": "Nissan Silvia S15 Spec-R",
+    "rarity": "Legendario",
+    "price": 30000000000,
+    "speed": 250,
+    "acceleration": 300,
+    "creator": "39604497432739@lid",
+    "createdAt": 1791589349871,
+    "claimedBy": {
+      "120363426831300658@g.us": "39604497432739@lid"
+    },
+    "images": [
+      "GACHA_CARS\\hatsune miku\\nissan_silvia_s15_spec_r\\img_1.jpg"
+    ]
+  },
+  {
+    "id": 3,
+    "key": "honda_civi_type_r__generaci_n_fk8_",
+    "personaje": "Kaguya-sam",
+    "carName": "Honda Civi type R (Generación FK8)",
+    "rarity": "Mod",
+    "price": 100000000000,
+    "speed": 272,
+    "acceleration": 200,
+    "creator": "39604497432739@lid",
+    "createdAt": 1791589896307,
+    "claimedBy": {
+      "120363426831300658@g.us": "210097552793832@lid",
+      "120363409894626268@g.us": "39604497432739@lid",
+      "120363425448328055@g.us": "250942222033020@lid"
+    },
+    "images": [
+      "GACHA_CARS\\kaguya-sam\\honda_civi_type_r__generaci_n_fk8_\\img_1.jpg",
+      "GACHA_CARS\\kaguya-sam\\honda_civi_type_r__generaci_n_fk8_\\img_2.jpg",
+      "GACHA_CARS\\kaguya-sam\\honda_civi_type_r__generaci_n_fk8_\\img_3.jpg"
+    ]
+  },
+  {
+    "id": 4,
+    "key": "mansory_720s_first_edition",
+    "personaje": "Death",
+    "carName": "Mansory 720S First Edition",
+    "rarity": "Mod",
+    "price": 100000000000,
+    "speed": 345,
+    "acceleration": 755,
+    "creator": "39604497432739@lid",
+    "createdAt": 1791605499699,
+    "claimedBy": {
+      "120363426831300658@g.us": "41889302614238@lid"
+    },
+    "images": [
+      "GACHA_CARS\\death\\mansory_720s_first_edition\\img_1.jpg"
+    ]
+  },
+  {
+    "id": 5,
+    "key": "koenigsegg_jesko_absolut",
+    "personaje": "Mio Haimiya",
+    "carName": "Koenigsegg Jesko Absolut",
+    "rarity": "Mod",
+    "price": 1000000000000,
+    "speed": 530,
+    "acceleration": 1600,
+    "creator": "39604497432739@lid",
+    "createdAt": 1791605641062,
+    "claimedBy": {
+      "120363426831300658@g.us": "41889302614238@lid"
+    },
+    "images": [
+      "GACHA_CARS\\mio haimiya\\koenigsegg_jesko_absolut\\img_1.jpg"
+    ]
+  },
+  {
+    "id": 6,
+    "personaje": "Ellen Joe",
+    "carName": "Nissan GT-R",
+    "key": "nissan_gt_r",
+    "rarity": "Legendario",
+    "price": 850000,
+    "speed": 320,
+    "acceleration": 3.2,
+    "images": [
+      "GACHA_CARS\\ellen_joe\\nissan_gt_r\\img_1.jpg",
+      "GACHA_CARS\\ellen_joe\\nissan_gt_r\\img_2.jpg",
+      "GACHA_CARS\\ellen_joe\\nissan_gt_r\\img_3.jpg",
+      "GACHA_CARS\\ellen_joe\\nissan_gt_r\\img_4.jpg",
+      "GACHA_CARS\\ellen_joe\\nissan_gt_r\\img_5.jpg"
+    ],
+    "createdAt": 1791807800646,
+    "creator": "39604497432739@lid",
+    "claimedBy": {
+      "120363425448328055@g.us": "221290086547601@lid",
+      "120363426831300658@g.us": "221290086547601@lid",
+      "120363433851571270@g.us": "221290086547601@lid"
+    }
+  }
+]
