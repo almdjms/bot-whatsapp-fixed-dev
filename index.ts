@@ -1,4 +1,4 @@
-﻿// @ts-nocheck
+// @ts-nocheck
 /* ============================================================
  * QUIET_LOGS_V1 - Solo logs esenciales
  * ============================================================ */
@@ -25869,11 +25869,28 @@ isStarting = true;
     !pairingAccepted &&
     !selectedLinkingMethod
   ) {
-    selectedLinkingMethod = await askLinkingMethod();
-    if (selectedLinkingMethod === '1') {
-      selectedPairingNumber = await askNumber();
-      if (!selectedPairingNumber) {
-        throw new Error('Debes ingresar un número de teléfono válido para solicitar el código.');
+    const envMethod = String(process.env.WHATSAPP_LINKING_METHOD || '').trim();
+    const envNumber = String(process.env.WHATSAPP_PAIRING_NUMBER || '').replace(/[^0-9]/g, '');
+
+    if (envMethod === '1' || envMethod === '2') {
+      selectedLinkingMethod = envMethod;
+
+      if (selectedLinkingMethod === '1') {
+        if (envNumber.length < 8 || envNumber.length > 15) {
+          throw new Error('WHATSAPP_PAIRING_NUMBER no está configurado correctamente en las variables de entorno.');
+        }
+        selectedPairingNumber = envNumber;
+      }
+    } else if (!process.stdin.isTTY) {
+      throw new Error('Vinculación pendiente: configura WHATSAPP_LINKING_METHOD (1 o 2) en las variables de entorno de Altare.');
+    } else {
+      selectedLinkingMethod = await askLinkingMethod();
+
+      if (selectedLinkingMethod === '1') {
+        selectedPairingNumber = await askNumber();
+        if (!selectedPairingNumber) {
+          throw new Error('Debes ingresar un número de teléfono válido para solicitar el código.');
+        }
       }
     }
   }
