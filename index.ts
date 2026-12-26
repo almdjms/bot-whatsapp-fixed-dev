@@ -26151,7 +26151,9 @@ if (isStarting) {
 
 isStarting = true;
 
+  console.log('[START-DIAG] Danbooru: iniciando');
   await ensureDanbooruCredentials({ login: DANBOORU_LOGIN, api_key: DANBOORU_API_KEY });
+  console.log('[START-DIAG] Danbooru: completado');
 
   fs.mkdirSync(SESSION_PATH, { recursive: true });
 
@@ -26173,6 +26175,11 @@ isStarting = true;
     state.creds.registered && state.creds.me?.id
   );
   const pairingAccepted = hasPairingSuccess(state.creds);
+  console.log('[START-DIAG] stdin.isTTY:', Boolean(process.stdin.isTTY));
+  console.log('[START-DIAG] Cuenta registrada:', Boolean(state.creds.registered));
+  console.log('[START-DIAG] Identidad guardada:', Boolean(state.creds.me?.id));
+  console.log('[START-DIAG] Vinculacion aceptada:', Boolean(pairingAccepted));
+  console.log('[START-DIAG] Metodo configurado:', Boolean(String(process.env.WHATSAPP_LINKING_METHOD || '').trim()));
   if (!state.creds.registered && !pairingAccepted) {
     delete state.creds.me;
     delete state.creds.pairingCode;
@@ -26217,7 +26224,9 @@ isStarting = true;
     useClones: false
   });
 
+  console.log('[START-DIAG] Baileys: consultando version de WhatsApp Web');
   const { version, isLatest, error } = await fetchLatestWaWebVersion();
+  console.log('[START-DIAG] Baileys: consulta completada. isLatest:', isLatest);
   if (!isLatest) {
     isStarting = false;
     throw new Error(
