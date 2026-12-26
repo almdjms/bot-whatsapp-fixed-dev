@@ -1180,6 +1180,10 @@ function randomGif(action) {
 
 // ━━━━━━━ CONFIGURACIÓN DE RUTAS ━━━━━━━
 const SESSION_PATH = path.resolve('./auth-main');
+console.log('[AUTH-DIAG] Ruta:', SESSION_PATH);
+console.log('[AUTH-DIAG] Carpeta existe:', fs.existsSync(SESSION_PATH));
+console.log('[AUTH-DIAG] creds.json existe:', fs.existsSync(path.join(SESSION_PATH, 'creds.json')));
+console.log('[AUTH-DIAG] Archivos:', fs.existsSync(SESSION_PATH) ? fs.readdirSync(SESSION_PATH).length : 0);
 const TEMP_DIR = path.join(process.cwd(), 'temp-video');
 const CACHE_DIR = './cache';
 const AUDIO_CACHE = path.join(CACHE_DIR, 'audio');
