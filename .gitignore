@@ -1,0 +1,17 @@
+﻿node_modules/
+dist/
+backup-ts-*/
+temp-*/
+cache/
+auth-main/
+subbots/
+session*/
+.env
+.env.*
+!.env.example
+subbot-system/sessions/
+subbot-system/active.json
+subbot-system/registry.json
+creds.json
+*.session
+*.keys.json

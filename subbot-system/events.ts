@@ -8,6 +8,8 @@ import { sendPairingQr } from "./pairing.js";
 const ACTIVE_FILE = "./subbot-system/active.json";
 
 function saveActive(data) {
+  fs.mkdirSync("./subbot-system", { recursive: true });
+
   fs.writeFileSync(
     ACTIVE_FILE,
     JSON.stringify(data, null, 2)

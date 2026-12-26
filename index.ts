@@ -220,6 +220,7 @@ import {
   waitForSocketOpen
 } from "./subbot-system/pairing.js";
 
+import { handleSay } from "./commands/utilidades/say.js";
 import NodeCache from '@cacheable/node-cache';
 import youtubeDl from 'youtube-dl-exec';
 import ffmpegInstaller from '@ffmpeg-installer/ffmpeg';
@@ -2003,6 +2004,7 @@ const IMPORT_PATH = path.join(GACHA_PATH, 'import');
 const CHARACTERS_FILE = path.join(GACHA_PATH, 'characters.json');
 const VIDEOS_FILE = path.join(GACHA_PATH, 'videos.json');
 const HASHES_FILE = "./actions/hashes.json";
+fs.mkdirSync(ACTIONS_PATH, { recursive: true });
 
 if (!fs.existsSync(HASHES_FILE)) {
     fs.writeFileSync(HASHES_FILE, "{}");
@@ -15213,7 +15215,7 @@ for (let attempt = 0; attempt < maxAttempts; attempt++) {
 
   let mediaError = 'El personaje no devolvió una imagen válida.';
   try {
-    imageData = await getCharacterMedia(character);
+    imageData = await getValidatedCharacterMedia(character, 'RW');
   } catch (error) {
     imageData = null;
     mediaError = error?.message || String(error);
@@ -16521,16 +16523,25 @@ export async function handleWainfo(sock, msg, args, jid, sender) {
 
 
 // Reintenta obtener la imagen de un personaje (fallos temporales de red/booru)
-async function rwMediaRetry(character, intentos = 3) {
-  for (let i = 1; i <= intentos; i++) {
-    try {
-      const media = await getCharacterMedia(character);
-      if (media) return media;
-    } catch (e) {
-      console.error("[RWP] Error de imagen (intento " + i + "/" + intentos + ") ID " + (character && character.id) + ": " + (e && e.message ? e.message : e));
+async function rwMediaRetry(character) {
+  try {
+    const media = await getValidatedCharacterMedia(character, 'RWP');
+
+    if (
+      media?.image &&
+      Buffer.isBuffer(media.image) &&
+      media.image.length > 0
+    ) {
+      return media;
     }
-    if (i < intentos) await new Promise(r => setTimeout(r, 1500));
+  } catch (error) {
+    console.error(
+      "[RWP] Error obteniendo imagen:",
+      character?.id,
+      error?.message || error
+    );
   }
+
   return null;
 }
 
@@ -16584,7 +16595,7 @@ export async function handleRwp(sock, msg, args, groupId, sender) {
       );
     }
 
-    const imageData = await rwMediaRetry(target, 3);
+    const imageData = await rwMediaRetry(target);
 
     if (!imageData) {
       try {
@@ -18255,6 +18266,10 @@ async function handleTopSong(sock, msg, args) {
   );
 }
 
+// ============================================================
+// /SAY - Simón dice: el bot repite lo que le digas
+// Uso: /say <texto>
+// Si citas un mensaje, el bot le dirá eso a ese usuario
 async function handleKick(sock, msg, args, sender, mentioned, quotedJid) {
   const jid = msg.key.remoteJid;
   if (!jid?.endsWith('@g.us')) {
@@ -20005,18 +20020,31 @@ export async function handleWinfo(sock, msg, query, groupId) {
     : `\u2727 *Nombre* » \`${char.name}\`\n\u273F *Anime* » \`${char.anime}\`\n\uD83D\uDF1A *Género* » \`${char.gender || 'Desconocido'}\`\n\u265B *Estado* » \`${estado}\`\n$ *Coinsg* » \`${__formatWinfoNumber(coinsg)} /hora\`\n\n\u2730 *Rareza* » \`${char.rarity || 'Comun'}\`\n\u272F *Valor* » \`${__formatWinfoNumber(char.value)}\`\n\u225B *Chance* » \`${calcularProbabilidad(Number(char.value) || 0).toFixed(2)}%\`\n> \u2605 *Creador* » \`${creatorName}\`${oddsLine}`;
 
   try {
-    const imageData = await getCharacterMedia(char);
-    if (imageData && imageData.image) {
-      // AUTO-SAVE: Si no tiene imágenes locales, guardar la obtenida
+    const imageData = await getValidatedCharacterMedia(char, 'WINFO');
+
+    if (imageData?.image && Buffer.isBuffer(imageData.image)) {
+      // Guardar únicamente imágenes que ya pasaron la validación.
       if (getCharacterImages(char.key).length === 0) {
         await autoSaveCharacterImage(char.key, imageData.image);
       }
-      return sock.sendMessage(msg.key.remoteJid, { ...imageData, caption: cap }, { quoted: msg });
+
+      return sock.sendMessage(
+        msg.key.remoteJid,
+        { ...imageData, caption: cap },
+        { quoted: msg }
+      );
     }
   } catch (e) {
-    console.log('WINFO IMG ERROR:', e);
+    console.log('WINFO IMG ERROR:', e?.message || e);
   }
-  return sock.sendMessage(msg.key.remoteJid, { text: cap }, { quoted: msg });
+
+  return sock.sendMessage(
+    msg.key.remoteJid,
+    {
+      text: cap + '\n\n❖ No se encontró una imagen adecuada (mínimo 850 × 850).'
+    },
+    { quoted: msg }
+  );
 }
 
 export async function handleWtop(sock, msg, args) {
@@ -20894,6 +20922,255 @@ export async function handleTestTag(sock, msg, args) {
 }
 
 
+async function validateCharacterImage(buffer, context = 'MEDIA') {
+  if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
+    return { valid: false, reason: 'Buffer vacío o inválido' };
+  }
+
+  try {
+    const metadata = await sharp(buffer, { failOn: 'error' }).metadata();
+    const width = Number(metadata.width) || 0;
+    const height = Number(metadata.height) || 0;
+
+    if (width < 850 || height < 850) {
+      return {
+        valid: false,
+        reason: 'Resolución insuficiente',
+        width,
+        height
+      };
+    }
+
+    const stats = await sharp(buffer, { failOn: 'error' }).stats();
+    const sharpness = Number(stats.sharpness);
+
+    if (!Number.isFinite(sharpness)) {
+      return {
+        valid: false,
+        reason: 'Nitidez no calculable',
+        width,
+        height
+      };
+    }
+
+    console.log(
+      `[${context}] Imagen analizada: ${width}x${height} | sharpness: ${sharpness}`
+    );
+
+    return {
+      valid: true,
+      width,
+      height,
+      sharpness
+    };
+  } catch (error) {
+    console.log(
+      `[${context}] Imagen dañada o no compatible:`,
+      error?.message || error
+    );
+
+    return {
+      valid: false,
+      reason: 'Imagen dañada o no analizable'
+    };
+  }
+}
+
+// ============================================================
+// CHARACTER_MEDIA_VALIDATED_V1
+// Selector independiente: no modifica getCharacterMedia().
+// Prueba imágenes locales y hasta 10 candidatos online.
+// ============================================================
+async function getValidatedCharacterMedia(character, context = 'MEDIA') {
+  if (!character) return null;
+
+  // 1. Probar imágenes locales existentes.
+  let localImages = [];
+
+  try {
+    localImages = getCharacterImages(character.key)
+      .map(name => path.join(GACHA_IMAGES, name))
+      .filter(file => {
+        try {
+          return fs.existsSync(file);
+        } catch {
+          return false;
+        }
+      });
+  } catch (error) {
+    console.log(`[${context}] Error buscando imágenes locales:`, error?.message || error);
+  }
+
+  for (const imagePath of localImages) {
+    try {
+      const buffer = imageCache.get(imagePath) || fs.readFileSync(imagePath);
+      const validation = await validateCharacterImage(buffer, context);
+
+      if (!validation.valid) {
+        console.log(`[${context}] Imagen local rechazada:`, imagePath, validation.reason);
+        continue;
+      }
+
+      imageCache.set(imagePath, buffer);
+
+      const ext = path.extname(imagePath).toLowerCase();
+      const mimetype =
+        ext === '.png' ? 'image/png' :
+        ext === '.webp' ? 'image/webp' :
+        ext === '.gif' ? 'image/gif' :
+        'image/jpeg';
+
+      return { image: buffer, mimetype };
+    } catch (error) {
+      console.log(`[${context}] Error leyendo imagen local:`, error?.message || error);
+    }
+  }
+
+  // 2. Preparar las fuentes online.
+  const danbooruTag = String(character.tag || '').trim();
+  const gelbooruTag = String(character.gelbooruTag || '').trim();
+
+  const sourcePool = [];
+
+  if (danbooruTag) {
+    sourcePool.push({ source: 'danbooru', tag: danbooruTag });
+  }
+
+  if (gelbooruTag) {
+    sourcePool.push({ source: 'gelbooru', tag: gelbooruTag });
+  }
+
+  if (!sourcePool.length) {
+    const nameFallback = String(character.name || '').trim();
+
+    if (nameFallback) {
+      sourcePool.push({ source: 'danbooru', tag: nameFallback });
+      sourcePool.push({ source: 'gelbooru', tag: nameFallback });
+    }
+  }
+
+  // Mezclar fuentes para no favorecer siempre a la misma.
+  for (let i = sourcePool.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [sourcePool[i], sourcePool[j]] = [sourcePool[j], sourcePool[i]];
+  }
+
+  const candidates = [];
+
+  const addCandidate = (source, tag, url) => {
+    const normalizedUrl = String(url || '').trim();
+
+    if (!normalizedUrl) return;
+
+    if (candidates.some(item => item.url === normalizedUrl)) return;
+
+    if (candidates.length < 10) {
+      candidates.push({
+        source,
+        tag,
+        url: normalizedUrl
+      });
+    }
+  };
+
+  // Reunir hasta 10 URLs diferentes.
+  for (const entry of sourcePool) {
+    if (candidates.length >= 10) break;
+
+    try {
+      if (entry.source === 'gelbooru') {
+        const urls = await getGelbooruApiImageCandidates(entry.tag);
+
+        if (Array.isArray(urls)) {
+          for (const url of urls) {
+            addCandidate('gelbooru', entry.tag, url);
+            if (candidates.length >= 10) break;
+          }
+        }
+      } else {
+        for (
+          let attempt = 0;
+          attempt < 10 && candidates.length < 10;
+          attempt++
+        ) {
+          let url = await getDanbooruImage(entry.tag);
+
+          if (!url) {
+            try {
+              url = await getDanbooruImageWithAuth(entry.tag);
+            } catch {}
+          }
+
+          addCandidate('danbooru', entry.tag, url);
+        }
+      }
+    } catch (error) {
+      console.log(
+        `[${context}] Error buscando candidatos:`,
+        entry.source,
+        error?.message || error
+      );
+    }
+  }
+
+  // Mezclar los candidatos antes de descargarlos.
+  for (let i = candidates.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [candidates[i], candidates[j]] = [candidates[j], candidates[i]];
+  }
+
+  // 3. Descargar y validar como máximo 10 candidatos.
+  for (const candidate of candidates) {
+    try {
+      const downloaded =
+        candidate.source === 'danbooru'
+          ? await downloadDanbooruImage(candidate.url)
+          : await downloadGelbooruImage(candidate.url);
+
+      if (
+        !downloaded?.buffer ||
+        !Buffer.isBuffer(downloaded.buffer) ||
+        downloaded.buffer.length === 0
+      ) {
+        continue;
+      }
+
+      const validation = await validateCharacterImage(
+        downloaded.buffer,
+        context
+      );
+
+      if (!validation.valid) {
+        console.log(
+          `[${context}] Candidato rechazado:`,
+          validation.reason,
+          candidate.source
+        );
+        continue;
+      }
+
+      console.log(
+        `[${context}] Imagen aceptada:`,
+        candidate.source,
+        candidate.tag
+      );
+
+      return {
+        image: downloaded.buffer,
+        mimetype: downloaded.mimetype || 'image/jpeg'
+      };
+    } catch (error) {
+      console.log(
+        `[${context}] Error descargando candidato:`,
+        candidate.source,
+        error?.message || error
+      );
+    }
+  }
+
+  console.log(`[${context}] No se encontró una imagen adecuada para ${character.name || character.id}.`);
+  return null;
+}
 function formatWimageSize(bytes) {
   if (!Number.isFinite(bytes) || bytes < 0)
     return 'Desconocido';
@@ -21064,185 +21341,229 @@ export async function handleWimage(
   let imageBuffer = null;
   let mimeType = null;
 
-  const manualImage =
-    await getManualCharacterImage(char.tag);
-  if (manualImage) {
-    imageBuffer = manualImage.image;
-    mimeType = manualImage.mimetype;
-  }
-
-  // ============================================================
-  // WIMAGE_DUAL_SOURCE_V1
-  // Usa Danbooru (char.tag) y Gelbooru (char.gelbooruTag) por
-  // separado. Si tiene ambos, elige UNA fuente al azar en cada
-  // llamada. Si solo tiene uno, usa esa. Si no tiene ninguno,
-  // cae a char.name como respaldo.
-  // ============================================================
-
+  // WIMAGE: preparar fuentes online.
   const danbooruTag = String(char.tag || '').trim();
   const gelbooruTag = String(char.gelbooruTag || '').trim();
 
-  const sourcePool = [];
+  const sourcePool: Array<{
+    source: 'danbooru' | 'gelbooru';
+    tag: string;
+  }> = [];
 
   if (danbooruTag) {
     sourcePool.push({ source: 'danbooru', tag: danbooruTag });
   }
+
   if (gelbooruTag) {
     sourcePool.push({ source: 'gelbooru', tag: gelbooruTag });
   }
 
-  // Si el personaje no tiene NINGUNO de los dos tags, usar nombre
-  // como respaldo en ambas fuentes.
   if (!sourcePool.length) {
     const nameFallback = String(char.name || '').trim();
+
     if (nameFallback) {
       sourcePool.push({ source: 'danbooru', tag: nameFallback });
       sourcePool.push({ source: 'gelbooru', tag: nameFallback });
     }
   }
 
-  // Shuffle aleatorio en cada llamada.
+  // Mezclar el orden de las fuentes.
   for (let i = sourcePool.length - 1; i > 0; i--) {
     const j = Math.floor(Math.random() * (i + 1));
     [sourcePool[i], sourcePool[j]] = [sourcePool[j], sourcePool[i]];
   }
 
-  for (const entry of imageBuffer ? [] : sourcePool) {
-    try {
-      let imgUrl = null;
+  // Reunir un máximo de 10 candidatos online.
+  const onlineCandidates: Array<{
+    source: 'danbooru' | 'gelbooru';
+    tag: string;
+    url: string;
+  }> = [];
 
+  const addCandidate = (
+    source: 'danbooru' | 'gelbooru',
+    tag: string,
+    url: unknown
+  ) => {
+    const normalizedUrl = String(url || '').trim();
+
+    if (
+      !normalizedUrl ||
+      onlineCandidates.some(candidate => candidate.url === normalizedUrl)
+    ) {
+      return;
+    }
+
+    if (onlineCandidates.length < 10) {
+      onlineCandidates.push({
+        source,
+        tag,
+        url: normalizedUrl
+      });
+    }
+  };
+
+  for (const entry of sourcePool) {
+    if (onlineCandidates.length >= 10) break;
+
+    try {
       if (entry.source === 'gelbooru') {
         const candidates =
           await getGelbooruApiImageCandidates(entry.tag);
 
-        if (
-          Array.isArray(candidates) &&
-          candidates.length
+        if (Array.isArray(candidates)) {
+          for (const url of candidates) {
+            addCandidate('gelbooru', entry.tag, url);
+            if (onlineCandidates.length >= 10) break;
+          }
+        }
+      } else {
+        // Danbooru devuelve una imagen por consulta.
+        for (
+          let attempt = 0;
+          attempt < 10 && onlineCandidates.length < 10;
+          attempt++
         ) {
-          imgUrl =
-            candidates[
-              Math.floor(Math.random() * candidates.length)
-            ];
+          const url = await getDanbooruImage(entry.tag);
+          addCandidate('danbooru', entry.tag, url);
         }
       }
-
-      if (entry.source === 'danbooru') {
-        imgUrl =
-          await getDanbooruImage(entry.tag);
-      }
-
-      if (!imgUrl)
-        continue;
-
-      const downloaded =
-        entry.source === 'danbooru'
-          ? await downloadDanbooruImage(imgUrl)
-          : await downloadGelbooruImage(imgUrl);
-
-      if (
-        downloaded?.buffer &&
-        Buffer.isBuffer(downloaded.buffer) &&
-        downloaded.buffer.length
-      ) {
-        imageBuffer =
-          downloaded.buffer;
-
-        mimeType =
-          downloaded.mimetype ||
-          null;
-
-        console.log(
-          '[WIMAGE] fuente usada:',
-          entry.source,
-          '| tag:', entry.tag
-        );
-
-        break;
-      }
-
     } catch (error) {
       console.log(
-        '[WIMAGE]',
-        entry.source + ' fallo:',
+        '[WIMAGE] Error obteniendo candidatos:',
+        entry.source,
         error?.message || error
       );
     }
   }
 
-  // Respaldo: imágenes locales.
+  // Mezclar los candidatos antes de descargarlos.
+  for (let i = onlineCandidates.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [onlineCandidates[i], onlineCandidates[j]] =
+      [onlineCandidates[j], onlineCandidates[i]];
+  }
+
+  // Descargar y validar hasta 10 imágenes online.
+  for (const candidate of onlineCandidates) {
+    try {
+      const downloaded =
+        candidate.source === 'danbooru'
+          ? await downloadDanbooruImage(candidate.url)
+          : await downloadGelbooruImage(candidate.url);
+
+      if (
+        !downloaded?.buffer ||
+        !Buffer.isBuffer(downloaded.buffer) ||
+        !downloaded.buffer.length
+      ) {
+        continue;
+      }
+
+      const validation =
+        await validateCharacterImage(downloaded.buffer, 'WIMAGE');
+
+      if (!validation.valid) {
+        console.log(
+          '[WIMAGE] Imagen rechazada:',
+          validation.reason,
+          '|',
+          candidate.source
+        );
+        continue;
+      }
+
+      imageBuffer = downloaded.buffer;
+      mimeType = downloaded.mimetype || null;
+
+      console.log(
+        '[WIMAGE] Imagen aceptada:',
+        candidate.source,
+        '| tag:',
+        candidate.tag
+      );
+
+      break;
+    } catch (error) {
+      console.log(
+        '[WIMAGE] Error descargando candidato:',
+        error?.message || error
+      );
+    }
+  }
+
+  // Respaldo: revisar imágenes locales si ninguna online sirve.
   if (!imageBuffer) {
-    const localImages =
-      getCharacterImages(char.key);
+    const localImages = getCharacterImages(char.key);
 
-    if (localImages.length) {
-      const shuffled =
-        [...localImages]
-          .sort(() => Math.random() - 0.5);
+    const shuffledLocalImages = [...localImages];
 
-      for (const img of shuffled) {
-        try {
-          const localPath =
-            path.join(
-              GACHA_IMAGES,
-              img
-            );
+    for (let i = shuffledLocalImages.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [shuffledLocalImages[i], shuffledLocalImages[j]] =
+        [shuffledLocalImages[j], shuffledLocalImages[i]];
+    }
 
-          const localBuffer =
-            await fs.promises.readFile(
-              localPath
-            );
+    for (const img of shuffledLocalImages) {
+      try {
+        const localPath = path.join(GACHA_IMAGES, img);
+        const localBuffer = await fs.promises.readFile(localPath);
 
-          if (
-            localBuffer &&
-            localBuffer.length
-          ) {
-            imageBuffer =
-              localBuffer;
+        const validation =
+          await validateCharacterImage(localBuffer, 'WIMAGE-LOCAL');
 
-            const lower =
-              img.toLowerCase();
-
-            if (lower.endsWith('.png'))
-              mimeType = 'image/png';
-            else if (lower.endsWith('.webp'))
-              mimeType = 'image/webp';
-            else if (lower.endsWith('.gif'))
-              mimeType = 'image/gif';
-            else
-              mimeType = 'image/jpeg';
-
-            break;
-          }
-
-        } catch (error) {
+        if (!validation.valid) {
           console.log(
-            '[WIMAGE] local fallo:',
-            error?.message || error
+            '[WIMAGE] Imagen local rechazada:',
+            img,
+            '|',
+            validation.reason
           );
+          continue;
         }
+
+        imageBuffer = localBuffer;
+
+        const lower = img.toLowerCase();
+
+        if (lower.endsWith('.png')) {
+          mimeType = 'image/png';
+        } else if (lower.endsWith('.webp')) {
+          mimeType = 'image/webp';
+        } else if (lower.endsWith('.gif')) {
+          mimeType = 'image/gif';
+        } else {
+          mimeType = 'image/jpeg';
+        }
+
+        console.log('[WIMAGE] Imagen local aceptada:', img);
+        break;
+      } catch (error) {
+        console.log(
+          '[WIMAGE] Error leyendo imagen local:',
+          error?.message || error
+        );
       }
     }
   }
 
-  if (!imageBuffer)
+  if (!imageBuffer) {
     return sock.sendMessage(
       msg.key.remoteJid,
       {
-        text:
-        '◈ Sin imagen.'
+        text: '❖ Sin imagen adecuada.'
       },
       {
         quoted: msg
       }
     );
-
-  // AUTO-SAVE WIMAGE_ASYNC: Ejecutar en segundo plano para no bloquear
-  if (imageBuffer) {
-    console.log('[AUTO-SAVE] wimage: Guardado en segundo plano para', char.key);
-    autoSaveCharacterImage(char.key, imageBuffer)
-      .catch(err => console.error('[AUTO-SAVE] Error en background:', err?.message));
   }
-    
+
+  // Guardar únicamente la imagen que superó la validación.
+  autoSaveCharacterImage(char.key, imageBuffer)
+    .catch(err =>
+      console.error('[AUTO-SAVE] Error en wimage:', err?.message)
+    );
   const resolution =
     getWimageResolution(
       imageBuffer
@@ -21260,15 +21581,6 @@ export async function handleWimage(
 ⍟ *𝙲𝚊𝚕𝚒𝚍𝚊𝚍* » \`${resolution}\`
 ❬ *𝙿𝚎𝚜𝚘*  » \`${size}\``;
 
-  // AUTO-SAVE en wimage
-      try {
-        if (getCharacterImages(char.key).length === 0) {
-          await autoSaveCharacterImage(char.key, imageBuffer);
-        }
-      } catch (saveErr) {
-        console.error('[AUTO-SAVE] Error en wimage:', saveErr?.message);
-      }
-      
       await sock.sendMessage(
     msg.key.remoteJid,
     {
@@ -36597,11 +36909,9 @@ const RANGOS_SECUNDARIOS = {
       
       'cleanimgv',
       'delserie',
-      'delpj',
       'addp',
       'adds',
       'settag',
-      'testtag',
       'aggimgpj',
       'mergeserie',
       'setv',
@@ -36610,15 +36920,12 @@ const RANGOS_SECUNDARIOS = {
       'recalcCoinsg',
       'setcoinsg',
       'ainfocoinsg',
-      'setclaimmsg',
-      'delclaimmsg',
       // ==== Comandos de owner principal ====
       'mio',
       'role',
       'staff',
       'delstaff',
       'setowner',
-      'owner',
       'reloadw',
       'delar',
       'verchi',
@@ -36656,7 +36963,6 @@ const RANGOS_SECUNDARIOS = {
       'xpluck',
       'gruposbots',
       'topstatus',
-      'seriec',
       'mc',
       'resetlvl',
       'recalclvl',
@@ -43999,6 +44305,12 @@ async function handleKjs(sock, msg, sender, args) {
           sender
         );
       break;
+
+     case "say": {
+        await handleSay({ sock, msg, body, prefix, jid });
+        break;
+      }
+
       case "delcar": {
 
   const isStaff =
