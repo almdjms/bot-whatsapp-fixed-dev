@@ -267,8 +267,6 @@ import {
 } from './fancy-styles.js';
 import { downloadMediaMessage } from '@whiskeysockets/baileys';
 
-const DANBOORU_LOGIN   = process.env.DANBOORU_LOGIN   || ''; // BOORU_CREDS_SETUP_V1
-const DANBOORU_API_KEY = process.env.DANBOORU_API_KEY || ''; // BOORU_CREDS_SETUP_V1
 const MAX_BOTS = 5;
 const rwResultMessageIds = new Set();
 
@@ -296,7 +294,6 @@ import axios from 'axios';
 import { imageSize } from 'image-size';
 import sharp from 'sharp';
 import { Worker } from 'node:worker_threads';
-import { ensureDanbooruCredentials, getDanbooruCredentials } from './danbooru-auth.js';
 import { runModularCommand as __runModularCommand } from './commands/index.js';
 import { createHandleWork } from './commands/economia/work.js';
 import { RWP_COOLDOWN_MS } from './lib/cooldowns.js';
@@ -26151,9 +26148,6 @@ if (isStarting) {
 
 isStarting = true;
 
-  console.log('[START-DIAG] Danbooru: iniciando');
-  await ensureDanbooruCredentials({ login: DANBOORU_LOGIN, api_key: DANBOORU_API_KEY });
-  console.log('[START-DIAG] Danbooru: completado');
 
   fs.mkdirSync(SESSION_PATH, { recursive: true });
 
