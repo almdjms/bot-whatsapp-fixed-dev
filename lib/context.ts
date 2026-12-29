@@ -3,6 +3,11 @@
 // Ningún comando debe importar directamente de index.ts (evita circulares).
 
 export interface BotContext {
+  // STAFF_V2
+  awardStaffStatus?: typeof import('../commands/staff/sistema.js').awardStaffStatus;
+  canUseStaffCommand?: typeof import('../commands/staff/sistema.js').canUseStaffCommand;
+  STAFF_REWARD_IDS?: typeof import('../commands/staff/sistema.js').STAFF_REWARD_IDS;
+
   // Base de datos
   db: any;
   saveDB: () => any;
@@ -44,4 +49,7 @@ export interface BotContext {
   // Config
   OWNER_NUMBER: string;
   OWNER_CONTACT_NUMBER: string;
+  isMainOwnerId?: (id: string) => boolean;
+  isSecondaryOwnerId?: (id: string) => boolean;
 }
+

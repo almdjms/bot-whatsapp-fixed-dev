@@ -80,33 +80,17 @@ export async function runModularCommand(
   ctx: BotContext,
   commandCtx: CommandCtx
 ): Promise<boolean> {
+  const command = String(commandCtx.command || '')
+    .toLowerCase()
+    .trim()
+    .replace(/^\/+/, '');
+
   const map = buildCommandMap(ctx);
-  const handler = map[commandCtx.command];
-  if (!handler) return false; // no está migrado → el switch original lo maneja
+  const handler = map[command];
 
-  console.log('[MODULAR] Ejecutando:', commandCtx.command);   
-  try {
-    await handler(commandCtx);
-  } catch (error) {
-    console.error(
-      '[MODULAR] Error ejecutando comando',
-      commandCtx.command,
-      error instanceof Error ? error.stack || error.message : error
-    );
+  // Los comandos no migrados continúan al switch original.
+  if (!handler) return false;
 
-    try {
-      await commandCtx.sock.sendMessage(
-        commandCtx.jid,
-        { text: '❌ Ocurrió un error al ejecutar el comando. Inténtalo de nuevo.' },
-        { quoted: commandCtx.msg }
-      );
-    } catch (sendError) {
-      console.error(
-        '[MODULAR] No se pudo notificar el error del comando',
-        commandCtx.command,
-        sendError instanceof Error ? sendError.message : sendError
-      );
-    }
-  }
+  await handler(commandCtx);
   return true;
 }

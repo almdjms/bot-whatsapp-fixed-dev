@@ -213,6 +213,64 @@ process.on(
 import http from 'http';
 import { loadEnv, getEnv } from './env.js';
 loadEnv();
+
+// ============================================================
+// MEDIA_PATHS_CONFIG_V1 - Importar configuración de rutas multimedia
+// ============================================================
+import {
+  MEDIA_PATH,
+  GACHA_IMAGES_PATH,
+  GACHA_VIDEOS_PATH,
+  IMPORT_PATH,
+  SERIES_DIR,
+  PENDING_DIR,
+  ACTIONS_PATH,
+  TEMP_IMAGES_PATH,
+  TEMP_VIDEO_PATH,
+  AUDIO_CACHE_PATH,
+  VIDEO_CACHE_PATH,
+  CAR_IMAGES_PATH,
+  MANHWA_DIR,
+  MANHWA_IMAGES_DIR,
+  TOKEN_IMAGES_DIR,
+  BANNERS_DIR,
+  KPOP_CARDS_DIR,
+  STICKERS_DIR,
+  GACHA_BACKUPS_DIR,
+  ensureMediaDirectories
+} from './config/media-paths.js';
+
+// Crear todas las carpetas multimedia al inicio
+ensureMediaDirectories();
+
+
+// Alias para compatibilidad con código existente
+const TEMP_DIR = TEMP_VIDEO_PATH;
+const AUDIO_CACHE = AUDIO_CACHE_PATH;
+const VIDEO_CACHE = VIDEO_CACHE_PATH;
+// Nombres que usa el resto del código
+const GACHA_IMAGES = GACHA_IMAGES_PATH;
+const GACHA_VIDEOS = GACHA_VIDEOS_PATH;
+const ACTIONS_DIR = ACTIONS_PATH;
+const TEMP_IMAGES = TEMP_IMAGES_PATH;
+
+
+// ============================================================
+// STAFF_SYSTEM_V2 - imports
+// ============================================================
+import {
+ensureStaffSystem,
+getStaffProfile   as getStaffProfileV2,
+getStaffRank      as getStaffRankV2,
+getStaffRankProgress,
+refreshStaffRank,
+approveSupremePromotion,
+canUseStaffCommand,
+awardStaffStatus,
+STAFF_RANKS,
+STAFF_COMMANDS,
+STAFF_REWARD_IDS,
+} from './commands/staff/sistema.js';
 import { createSubBot, loadSubBots } from "./subbot-system/manager.js";
 import { getSessionFolder } from "./subbot-system/session.js";
 import {
@@ -265,7 +323,6 @@ import {
   getFancyStyleName,
   revertFancyToAscii
 } from './fancy-styles.js';
-import { downloadMediaMessage } from '@whiskeysockets/baileys';
 
 const MAX_BOTS = 5;
 const rwResultMessageIds = new Set();
@@ -295,6 +352,76 @@ import { imageSize } from 'image-size';
 import sharp from 'sharp';
 import { Worker } from 'node:worker_threads';
 import { runModularCommand as __runModularCommand } from './commands/index.js';
+// Wrapper: delega en awardStaffStatus con el ID correcto
+function rewardInvalidMediaRepair(character, repairer) {
+  if (!character || !repairer) return null;
+  if (character.invalidMediaRepairRewardedAt) return null;
+
+  const characterId = String(character.id || character.key || '').trim();
+  if (!characterId) return null;
+
+  const reward = awardStaffStatus(staffContext, {
+    staffId: repairer,
+    amount: INVALID_MEDIA_REPAIR_REWARD,
+    action: 'repair_invalid_media',
+    actor: repairer,
+    eventId: `${STAFF_REWARD_IDS.REPAIR_INVALID_MEDIA}:${characterId}`
+  });
+
+  if (!reward.awarded) return null;
+
+  character.invalidMediaRepairRewardedAt = Date.now();
+  character.invalidMediaRepairRewardedBy = repairer;
+  saveCharacters();
+  saveDB();
+
+  return reward.status;
+}
+
+// STAFF_V2: filtro de permisos por rango STAFF
+function __isCommandAllowedForRank(sender, command, subcommand) {
+  if (isMainOwnerId(sender)) return true;
+  if (!isSecondaryOwnerId(sender)) return true;
+
+  const normalizedCommand = String(command || '').toLowerCase().trim();
+  if (normalizedCommand === 'mio') {
+    if (String(subcommand || '').toLowerCase().trim() === 'haimiya') {
+      return canUseStaffCommand(staffContext, sender, 'mio haimiya');
+    }
+    return true;
+  }
+
+  const isStaffCommand = Object.values(STAFF_COMMANDS)
+    .some(commands => commands.includes(normalizedCommand));
+  if (!isStaffCommand) return true;
+
+  return canUseStaffCommand(staffContext, sender, normalizedCommand);
+}
+
+function getStaffRanks() {
+  return STAFF_RANKS.map(r => ({ name: String(r.name), min: Number(r.threshold) }))
+    .filter(r => r.name && Number.isFinite(r.min) && r.min >= 0)
+    .sort((a, b) => a.min - b.min);
+}
+
+// Wrapper compatible: delega en el sistema STAFF v2
+function getStaffRank(statusOrId, staffId) {
+  if (typeof statusOrId === 'number') {
+    let current = STAFF_RANKS[0];
+    for (const r of STAFF_RANKS) {
+      if (statusOrId >= r.threshold) current = r;
+    }
+    return current;
+  }
+  return getStaffRankV2(staffContext, statusOrId);
+}
+
+// Wrapper compatible: delega en el sistema STAFF v2
+function getStaffProfile(staffId) {
+  return getStaffProfileV2(staffContext, staffId);
+}
+
+
 import { createHandleWork } from './commands/economia/work.js';
 import { RWP_COOLDOWN_MS } from './lib/cooldowns.js';
 import { installAutoTranslate } from './lib/auto-translate.js';
@@ -992,10 +1119,10 @@ function buildHdCaption(
 ) {
 
   return (
-`（＾ω＾）𝒇𝒐𝒕𝒐 𝒎𝒆𝒋𝒐𝒓𝒂𝒅𝒐 𝒄𝒐𝒏 𝒆𝒙𝒊𝒕𝒐
+`（＾ω＾）foto mejorado con exito
 
-𝒄𝒂𝒍𝒊𝒅𝒂𝒅 𝒂𝒄𝒕𝒖𝒂𝒍 ➢ \`${finalWidth}𝐱${finalHeight}\`
-𝒄𝒂𝒍𝒊𝒅𝒂𝒅 𝒂𝒏𝒕𝒆𝒓𝒊𝒐𝒓 ➢ \`${originalWidth}𝐱${originalHeight}\``
+calidad actual ➢ \`${finalWidth}x${finalHeight}\`
+calidad anterior ➢ \`${originalWidth}x${originalHeight}\``
   );
 }
 
@@ -1053,8 +1180,6 @@ import {
   getManualTag,
   normalizeManualTag
 } from './lib/manual-tags.js';
-
-const ACTIONS_PATH = "./actions";
 
 const gelbooruCooldowns = new Map();
 
@@ -1131,19 +1256,19 @@ function booruSourceFromPost(post) {
 
 function booruCaption(tag, buffer, source = '') {
   const lines = [
-    `❀ *𝙽𝚘𝚖𝚋𝚛𝚎* » \`${booruDisplayName(tag)}\``,
-    `☆ *𝚃𝚊𝚐* » \`${String(tag || '').trim()}\``
+    `❀ *Nombre* » \`${booruDisplayName(tag)}\``,
+    `☆ *Tag* » \`${String(tag || '').trim()}\``
   ];
 
   const cleanSource = String(source || '').trim();
 
   if (cleanSource) {
-    lines.push(`❖ 𝙵𝚞𝚎𝚗𝚝𝚎 » ${cleanSource}`);
+    lines.push(`❖ Fuente » ${cleanSource}`);
   }
 
   lines.push(
-    `⍟ *𝙲𝚊𝚕𝚒𝚍𝚊𝚍* » \`${booruGetDimensions(buffer)}\``,
-    `❬ *𝙿𝚎𝚜𝚘* » \`${booruFormatSize(buffer.length)}\``
+    `⍟ *Calidad* » \`${booruGetDimensions(buffer)}\``,
+    `❬ *Peso* » \`${booruFormatSize(buffer.length)}\``
   );
 
   return lines.join('\n');
@@ -1181,10 +1306,6 @@ console.log('[AUTH-DIAG] Ruta:', SESSION_PATH);
 console.log('[AUTH-DIAG] Carpeta existe:', fs.existsSync(SESSION_PATH));
 console.log('[AUTH-DIAG] creds.json existe:', fs.existsSync(path.join(SESSION_PATH, 'creds.json')));
 console.log('[AUTH-DIAG] Archivos:', fs.existsSync(SESSION_PATH) ? fs.readdirSync(SESSION_PATH).length : 0);
-const TEMP_DIR = path.join(process.cwd(), 'temp-video');
-const CACHE_DIR = './cache';
-const AUDIO_CACHE = path.join(CACHE_DIR, 'audio');
-const VIDEO_CACHE = path.join(CACHE_DIR, 'video');
 const DB_FILE = './database.json';
 
 // ━━━━━━━ PROTECCIÓN AUTOMÁTICA DE DATABASE ━━━━━━━
@@ -1509,6 +1630,10 @@ function protegerDatabaseAlIniciar() {
 
 // Restauración/comprobación ANTES de cargar database.json.
 protegerDatabaseAlIniciar();
+// ============================================================
+// STAFF_SYSTEM_V2 - inicialización + migración única
+// ============================================================
+
 
 
 
@@ -1592,28 +1717,28 @@ async function handleInfoData(sock, msg, sender) {
       msg.key.remoteJid,
       {
         text:
-`(☆^ー^☆) 𝚒𝚗𝚏𝚘𝚛𝚖𝚊𝚌𝚒𝚘𝚗 𝚜𝚘𝚋𝚛𝚎 𝚍𝚊𝚝𝚊𝚋𝚊𝚜𝚎.
+`(☆^ー^☆) informacion sobre database.
 
-> 𝚍𝚊𝚝𝚊𝚋𝚊𝚜𝚎.𝚓𝚜𝚘𝚗 𝚗𝚘 𝚍𝚒𝚜𝚙𝚘𝚗𝚒𝚋𝚕𝚎.`
+> database.json no disponible.`
       }
     );
   }
 
   let texto =
-`(☆^ー^☆) 𝚒𝚗𝚏𝚘𝚛𝚖𝚊𝚌𝚒𝚘𝚗 𝚜𝚘𝚋𝚛𝚎 𝚍𝚊𝚝𝚊𝚋𝚊𝚜𝚎.
-> 𝚍𝚊𝚝𝚊𝚋𝚊𝚜𝚎.𝚓𝚜𝚘𝚗 ${database.datos.toLocaleString('en-US')} 𝚍𝚊𝚝𝚘𝚜 | peso ${formatearPesoDatabase(database.peso)}
-> 𝚍𝚊𝚝𝚊𝚋𝚊𝚜𝚎.𝚋𝚊𝚌𝚔𝚞𝚙.𝚓𝚜𝚘𝚗 `;
+`(☆^ー^☆) informacion sobre database.
+> database.json ${database.datos.toLocaleString('en-US')} datos | peso ${formatearPesoDatabase(database.peso)}
+> database.backup.json `;
 
   if (backup) {
     texto +=
-      `${backup.datos.toLocaleString('en-US')} 𝚍𝚊𝚝𝚘𝚜 | peso ${formatearPesoDatabase(backup.peso)}`;
+      `${backup.datos.toLocaleString('en-US')} datos | peso ${formatearPesoDatabase(backup.peso)}`;
   } else {
-    texto += '𝚗𝚘 𝚎𝚡𝚒𝚜𝚝𝚎';
+    texto += 'no existe';
   }
 
   texto += `
 
-𝙴𝚜𝚝𝚛𝚞𝚌𝚝𝚞𝚛𝚊.`;
+Estructura.`;
 
   for (const [nombre, valor] of Object.entries(database.estructura)) {
     const cantidad =
@@ -1625,16 +1750,16 @@ async function handleInfoData(sock, msg, sender) {
     texto +=
       `
 
-> 𝚞𝚜𝚎𝚛𝚜: 𝚍𝚊𝚝𝚘𝚜`;
+> users: datos`;
 
     texto = texto.slice(0, -(`
 
-> 𝚞𝚜𝚎𝚛𝚜: 𝚍𝚊𝚝𝚘𝚜`).length);
+> users: datos`).length);
 
     texto +=
       `
 
-> 𝚍${nombre}: ${cantidad.toLocaleString('en-US')} 𝚍𝚊𝚝𝚘𝚜 | peso ${formatearPesoDatabase(peso)}`;
+> d${nombre}: ${cantidad.toLocaleString('en-US')} datos | peso ${formatearPesoDatabase(peso)}`;
   }
 
   return sock.sendMessage(
@@ -1827,7 +1952,7 @@ async function handleAddImgKpop(sock, msg, sender, args) {
 
   const cardId = 'card_' + Date.now() + '_' + normalizedRarity.toLowerCase();
   const fileName = cardId + '.jpg';
-  const filePath = path.join(process.cwd(), 'kpop-cards', fileName);
+  const filePath = path.join(KPOP_CARDS_DIR, fileName);
   
   fs.writeFileSync(filePath, buffer);
   const localUrl = 'file:///' + filePath.replace(/\\/g, '/');
@@ -1914,7 +2039,7 @@ async function handleAddPack(sock, msg, sender, args) {
 export async function handleDatos(sock, msg, jid, sender, isOwner) {
   if (!isOwner) {
     return sock.sendMessage(jid, {
-      text: 'No ᴇrᴇs Admιᴛιstrɴdor dᴇ `Stɴff Mιo Hɴιmιყɴ`\n> No ρᴠᴇdᴇs ᴠsɴrʟo.'
+      text: 'No á´‡rá´‡s AdmÎ¹á´›Î¹strÉ´dor dá´‡ `StÉ´ff MÎ¹o HÉ´Î¹mÎ¹áƒ§É´`\n> No Ïá´ á´‡dá´‡s á´ sÉ´rÊŸo.'
     }, { quoted: msg });
   }
 
@@ -1998,13 +2123,21 @@ export async function handleDatos(sock, msg, jid, sender, isOwner) {
   }
 }
 
-const GACHA_PATH = '.';
-const GACHA_IMAGES = path.join(GACHA_PATH, 'images');
-const GACHA_VIDEOS = path.join(GACHA_PATH, 'videos');
-const IMPORT_PATH = path.join(GACHA_PATH, 'import');
+// Carpeta de characters.json: la primera que ya lo tenga
+const GACHA_PATH = [
+  process.env.GACHA_PATH,
+  MEDIA_PATH,
+  path.join(MEDIA_PATH, 'gacha'),
+  path.dirname(GACHA_IMAGES_PATH),
+  path.join(process.cwd(), 'gacha'),
+  path.join(process.cwd(), 'data'),
+  process.cwd()
+].find(d => d && fs.existsSync(path.join(d, 'characters.json')))
+  || process.env.GACHA_PATH || path.dirname(GACHA_IMAGES_PATH);
+console.error('[RUTAS] characters.json en:', GACHA_PATH);
 const CHARACTERS_FILE = path.join(GACHA_PATH, 'characters.json');
 const VIDEOS_FILE = path.join(GACHA_PATH, 'videos.json');
-const HASHES_FILE = "./actions/hashes.json";
+const HASHES_FILE = path.join(ACTIONS_PATH, 'hashes.json');
 fs.mkdirSync(ACTIONS_PATH, { recursive: true });
 
 if (!fs.existsSync(HASHES_FILE)) {
@@ -2015,12 +2148,6 @@ const actionHashes =
     JSON.parse(
         fs.readFileSync(HASHES_FILE)
     );
-const SERIES_DIR = path.join(GACHA_PATH, 'series');
-const PENDING_DIR =
-  path.join(
-    GACHA_PATH,
-    'pending'
-  );
 const activeBots = new Map();
 const SUBBOTS_DIR = './subbots';
 
@@ -2294,7 +2421,7 @@ const I18N_TRANSLATED_COMMANDS = {
 const I18N_DISPLAY_NAMES = {
   ES: { ES: 'Español', EN: 'Ingles', JP: 'Japones' },
   EN: { ES: 'Spanish', EN: 'English', JP: 'Japanese' },
-  JP: { ES: 'スペイン語', EN: '英語', JP: '日本語' }
+  JP: { ES: 'ã‚¹ãƒšã‚¤ãƒ³èªž', EN: 'è‹±èªž', JP: 'æ—¥æœ¬èªž' }
 };
 
 const I18N_LANGUAGE_ALIASES = {
@@ -2308,12 +2435,12 @@ const DEFAULT_LANGUAGE = 'ES';
 const I18N_STRINGS = {
   ES: {
     'lang.menu.title': '> ✦ Este comando se usa para cambiar el `language` de las respuestas del bot. Solo te afecta a ti, no a todo el bot ni a otros usuarios. ✦',
-    'lang.menu.header': '꒰ঌ(˶ˆᗜˆ˵)໒꒱ Available languages :',
+    'lang.menu.header': '☆ Available languages :',
     'lang.menu.line': '» `{code}` ✧ Usando `{users}` Comandos `{cmds}`',
     'lang.menu.global': '»  ♛ Utilizado globalmente `{total}`',
-    'lang.menu.footer': '> Esᴘrιbᴇ `/lang EN` ρɴrɴ ᴘɴmbιɴr ᴇʟ ιdιomɴ.',
-    'lang.invalid': '✘ Estᴇ ιdιomɴ ᴛo ᴇxιstᴇ o ɴᴠᴛ ᴛo ᴇstɴ dιsρoᴛιbʟᴇ.\n> sᴠgιᴇrᴇʟo ᴘoᴛ `/sᴠggᴇst Idιomɴ`',
-    'lang.success': '✮ ʟᴇᴛgᴠɴjᴇ ᴘɴmbιɴdo ɴ `{lang}` ᴘorrᴇᴘtɴmᴇᴛtᴇ.\n> Ahorɴ ᴇʟ bot tᴇ rᴇsρoᴛdᴇrɴ ᴇᴛ `{lang}`.',
+    'lang.menu.footer': '> Esá´˜rÎ¹bá´‡ `/lang EN` ÏÉ´rÉ´ á´˜É´mbÎ¹É´r á´‡ÊŸ Î¹dÎ¹omÉ´.',
+    'lang.invalid': '✘ Está´‡ Î¹dÎ¹omÉ´ á´›o á´‡xÎ¹stá´‡ o É´á´ á´› á´›o á´‡stÉ´ dÎ¹sÏoá´›Î¹bÊŸá´‡.\n> sá´ gÎ¹á´‡rá´‡ÊŸo á´˜oá´› `/sá´ ggá´‡st IdÎ¹omÉ´`',
+    'lang.success': '✮ ÊŸá´‡á´›gá´ É´já´‡ á´˜É´mbÎ¹É´do É´ `{lang}` á´˜orrá´‡á´˜tÉ´má´‡á´›tá´‡.\n> AhorÉ´ á´‡ÊŸ bot tá´‡ rá´‡sÏoá´›dá´‡rÉ´ á´‡á´› `{lang}`.',
     'w.success': "☆ Hoy trabajaste durante varias horas y finalmente llegó tu merecido pago. Ganaste `{earned}` {currency}.",
     'w.cooldown': '⏳ Espera {seconds}s para trabajar.',
     'slut.success': "☆ Hoy tuviste un día bastante agitado, pero tuviste suerte y terminaste por un buen premio. Ganaste `{earned}` {currency}.",
@@ -2325,7 +2452,7 @@ const I18N_STRINGS = {
     'daily.limit': '\n\n> ★ Alcanzaste el límite de días, ¡sigue así!',
     'vote.usage': '◈ Uso: /vote [nombre]',
     'vote.not_found': '◈ Personaje no encontrado.',
-    'vote.cooldown': '《✧》Ya votaste recientemente. Espera {minutes}m {seconds}s.',
+    'vote.cooldown': 'ã€Š✧》Ya votaste recientemente. Espera {minutes}m {seconds}s.',
     'vote.success': '✰ Valor de *{name}* aumentó a {value}.',
     'harem.empty': '◈ Sin personajes reclamados.',
     'harem.title': '◈ Harem de {username}\n\n□ Personajes » {count}\n◈ Ganancia » {coins}/h coins\n\n',
@@ -2333,7 +2460,7 @@ const I18N_STRINGS = {
     'winfo.usage': '◈ Uso: /winfo nombre',
     'winfo.searching': 'Buscando personaje...',
     'winfo.not_found': '● Personaje no encontrado.',
-    'rw.cooldown': '⧗ ᴇsᴘᴇʀᴀ `{minutes} ᴍɪɴᴜᴛᴏs ʏ {seconds} sᴇɢᴜɴᴅᴏs` ᴘᴀʀᴀ ᴜsᴀʀ `ʀᴡ`.',
+    'rw.cooldown': '⧗ á´‡sá´˜á´‡Ê€á´€ `{minutes} á´ÉªÉ´á´œá´›á´s Ê {seconds} sá´‡É¢á´œÉ´á´…á´s` á´˜á´€Ê€á´€ á´œsá´€Ê€ `Ê€á´¡`.',
     'rw.no_chars': '● No hay personajes en la base local.',
     'rw.image_error': 'Error > Personaje `ID {id}`\n\nSi el problema persiste\navísanos con */report*',
     'rw.audio_notice': '✨ Conseguiste un personaje único e inolvidable.',
@@ -2346,7 +2473,7 @@ const I18N_STRINGS = {
   },
   EN: {
     'lang.menu.title': '> ✰ This command is used to change the `language` of the bot replies. It only affects you, not the whole bot or other users. ✰',
-    'lang.menu.header': '꒰ঌ(˶ˆᗜˆ˵)໒꒱ Available languages :',
+    'lang.menu.header': '☆ Available languages :',
     'lang.menu.line': '» `{code}` ✿ Using it `{users}` Commands `{cmds}`',
     'lang.menu.global': '»  ♛ Globally used `{total}`',
     'lang.menu.footer': '> Type `/lang EN` to change the language.',
@@ -2358,12 +2485,12 @@ const I18N_STRINGS = {
     'slut.cooldown': '⏳ Wait {minutes}m {seconds}s to use /slut again.',
     'crime.success': '☆ Today you found an opportunity and decided to risk it. You stole `{earned}` {currency} successfully.',
     'crime.cooldown': '⏳ Wait {minutes}m {seconds}s to use /crime again.',
-    'daily.cooldown': '❀ Yɴ rᴇᴘʟɴmɴstᴇ tᴠ rɴᴘhɴ dᴇ hoყ.\n> Vᴠᴇʟvᴇ ᴇᴛ `{hours}h {minutes}m {seconds}s`.',
+    'daily.cooldown': '❀ YÉ´ rá´‡á´˜ÊŸÉ´mÉ´stá´‡ tá´  rÉ´á´˜hÉ´ dá´‡ hoáƒ§.\n> Vá´ á´‡ÊŸvá´‡ á´‡á´› `{hours}h {minutes}m {seconds}s`.',
     'daily.success': '☆ Daily reward claimed!\n\n> ✰ Coins » `+{earned} {currency}`\n> ✧ Day » `{streak}`\n\n> ☆ Next day » `{next}` » `+{nextReward} {currency}`',
     'daily.limit': '\n\n> ★ You reached the day limit, keep it up!',
     'vote.usage': '◈ Usage: /vote [name]',
     'vote.not_found': '◈ Character not found.',
-    'vote.cooldown': '《✧》You voted recently. Wait {minutes}m {seconds}s.',
+    'vote.cooldown': 'ã€Š✧》You voted recently. Wait {minutes}m {seconds}s.',
     'vote.success': '✰ Value of *{name}* increased to {value}.',
     'harem.empty': '◈ No claimed characters.',
     'harem.title': "◈ {username}'s Harem\n\n□ Characters » {count}\n◈ Earnings » {coins}/h coins\n\n",
@@ -2383,13 +2510,13 @@ const I18N_STRINGS = {
     'song.xpremium_required': '◈ /song is exclusive to XPremium. Buy XPremium with /xpremium to play.'
   },
   JP: {
-    'lang.menu.title': '> ✰ このコマンドはボットの返信の`言語`を変更するためのものです。あなただけに適用され、ボット全体や他のユーザーには影響しません。 ✰',
-    'lang.menu.header': '꒰ঌ(˶ˆᗜˆ˵)໒꒱ Available languages :',
-    'lang.menu.line': '» `{code}` ✿ 使用中 `{users}` コマンド `{cmds}`',
-    'lang.menu.global': '»  ♛ グローバル使用中 `{total}`',
-    'lang.menu.footer': '> `/lang JP` と入力して言語を変更します。',
-    'lang.invalid': '✘ この言語は存在しないか、まだ利用できません。\n> `/suggest Language` で提案してください',
-    'lang.success': '✮ 言語を `{lang}` に変更しました。\n> これでボットは `{lang}` で応答します。'
+    'lang.menu.title': '> ✰ ã“ã®ã‚³ãƒžãƒ³ãƒ‰ã¯ãƒœãƒƒãƒˆã®è¿”ä¿¡ã®`è¨€èªž`ã‚’å¤‰æ›´ã™ã‚‹ãŸã‚ã®ã‚‚ã®ã§ã™ã€‚ã‚ãªãŸã ã‘ã«é©ç”¨ã•ã‚Œã€ãƒœãƒƒãƒˆå…¨ä½“ã‚„ä»–ã®ãƒ¦ãƒ¼ã‚¶ãƒ¼ã«ã¯å½±éŸ¿ã—ã¾ã›ã‚“ã€‚ ✰',
+    'lang.menu.header': '☆ Available languages :',
+    'lang.menu.line': '» `{code}` ✿ ä½¿ç”¨ä¸­ `{users}` ã‚³ãƒžãƒ³ãƒ‰ `{cmds}`',
+    'lang.menu.global': '»  ♛ ã‚°ãƒ­ãƒ¼ãƒãƒ«ä½¿ç”¨ä¸­ `{total}`',
+    'lang.menu.footer': '> `/lang JP` ã¨å…¥åŠ›ã—ã¦è¨€èªžã‚’å¤‰æ›´ã—ã¾ã™ã€‚',
+    'lang.invalid': '✘ ã“ã®è¨€èªžã¯å­˜åœ¨ã—ãªã„ã‹ã€ã¾ã åˆ©ç”¨ã§ãã¾ã›ã‚“ã€‚\n> `/suggest Language` ã§ææ¡ˆã—ã¦ãã ã•ã„',
+    'lang.success': '✮ è¨€èªžã‚’ `{lang}` ã«å¤‰æ›´ã—ã¾ã—ãŸã€‚\n> ã“ã‚Œã§ãƒœãƒƒãƒˆã¯ `{lang}` ã§å¿œç­”ã—ã¾ã™ã€‚'
   }
 };
 
@@ -2708,8 +2835,6 @@ function backupDB() {
 // SISTEMA DE ACCIONES LOCALES
 // ================================
 
-const ACTIONS_DIR = "./actions";
-
 if (!fs.existsSync(ACTIONS_DIR)) {
     fs.mkdirSync(ACTIONS_DIR, { recursive: true });
 }
@@ -2925,6 +3050,15 @@ function saveDB() {
   return saveDBQueue;
 }
 
+// Contexto reutilizable para el sistema STAFF V2.
+const staffContext = {
+  db,
+  saveDB,
+  isMainOwnerId
+};
+
+ensureStaffSystem(staffContext);
+
 
 console.log(
   '[STARTUP] Bot iniciado:',
@@ -3108,7 +3242,7 @@ const songGame = createSongGame({
   initUser,
   isMainOwnerId,
   downloadMediaMessage,
-  storageDirectory: path.join(process.cwd(), 'song-game'),
+  storageDirectory: path.join(MEDIA_PATH, 'song-game'),
   toBoldUnicode
 });
 
@@ -4758,7 +4892,7 @@ if (!global.__eventExpiryTimer) {
 }
 
 async function sendAnimatedEdit(sock, jid, msg, finalText) {
-  const sent = await sock.sendMessage(jid, { text: 'Aᴘtᴠɴʟιzɴᴛdo...' }, { quoted: msg });
+  const sent = await sock.sendMessage(jid, { text: 'Aá´˜tá´ É´ÊŸÎ¹zÉ´á´›do...' }, { quoted: msg });
   await new Promise(resolve => setTimeout(resolve, 1));
   try {
     await sock.sendMessage(jid, { text: finalText, edit: sent.key });
@@ -9676,9 +9810,7 @@ function getRandomCharacter(sender, groupId, excludedKeys = new Set(), pool = nu
 
 
 // ==========================================================================
-// =========================================================================const TEMP_IMAGES = path.join(__dirname, "temp-images");
-const TEMP_IMAGES = path.join(process.cwd(), "temp-images");
-// CAR_IMAGES ya está declarado anteriormente.
+// =========================================================================// CAR_IMAGES ya está declarado anteriormente.
 
 if (!fs.existsSync(TEMP_IMAGES)) {
 fs.mkdirSync(TEMP_IMAGES, { recursive: true });
@@ -10059,7 +10191,7 @@ export async function handlePay(sock, msg, args, sender) {
 
   if (!groupId.endsWith('@g.us')) {
     return sock.sendMessage(groupId, {
-      text: '〒▽〒 ᴇsᴛᴇ ᴄᴏᴍᴀɴᴅᴏ sᴏʟᴏ ғᴜɴᴄɪᴏɴᴀ ᴇɴ ɢʀᴜᴘᴏs.'
+      text: 'ã€’▽〒 á´‡sá´›á´‡ á´„á´á´á´€É´á´…á´ sá´ÊŸá´ Ò“á´œÉ´á´„Éªá´É´á´€ á´‡É´ É¢Ê€á´œá´˜á´s.'
     });
   }
 
@@ -10067,7 +10199,7 @@ export async function handlePay(sock, msg, args, sender) {
   if (!args.length) {
     return sock.sendMessage(groupId, {
       text:
-`ᴜsᴀ /ᴘᴀʏ ᴄᴀɴᴛɪᴅᴀᴅ @ᴍᴇɴᴄɪᴏɴ ᴘᴀʀᴀ ᴛʀᴀsɴғᴇʀɪʀ *ᴄᴏɪɴs* ᴀ ᴏᴛʀᴏ ᴜsᴜᴀʀɪᴏ.`
+`á´œsá´€ /á´˜á´€Ê á´„á´€É´á´›Éªá´…á´€á´… @á´á´‡É´á´„Éªá´É´ á´˜á´€Ê€á´€ á´›Ê€á´€sÉ´Ò“á´‡Ê€ÉªÊ€ *á´„á´ÉªÉ´s* á´€ á´á´›Ê€á´ á´œsá´œá´€Ê€Éªá´.`
     });
   }
 
@@ -10076,7 +10208,7 @@ export async function handlePay(sock, msg, args, sender) {
   if (!Number.isInteger(amount) || amount <= 0) {
     return sock.sendMessage(groupId, {
       text:
-`〒▽〒 ʟᴀ ᴄᴀɴᴛɪᴅᴀᴅ ᴅᴇʙᴇ sᴇʀ ᴜɴ ɴᴜᴍᴇʀᴏ ᴇɴᴛᴇʀᴏ ᴍᴀʏᴏʀ ǫᴜᴇ 0.`
+`ã€’▽〒 ÊŸá´€ á´„á´€É´á´›Éªá´…á´€á´… á´…á´‡Ê™á´‡ sá´‡Ê€ á´œÉ´ É´á´œá´á´‡Ê€á´ á´‡É´á´›á´‡Ê€á´ á´á´€Êá´Ê€ Ç«á´œá´‡ 0.`
     });
   }
 
@@ -10105,7 +10237,7 @@ export async function handlePay(sock, msg, args, sender) {
   if (!target) {
     return sock.sendMessage(groupId, {
       text:
-`ᴜsᴀ /ᴘᴀʏ ᴄᴀɴᴛɪᴅᴀᴅ @ᴍᴇɴᴄɪᴏɴ ᴘᴀʀᴀ ᴛʀᴀsɴғᴇʀɪʀ *ᴄᴏɪɴs* ᴀ ᴏᴛʀᴏ ᴜsᴜᴀʀɪᴏ.`
+`á´œsá´€ /á´˜á´€Ê á´„á´€É´á´›Éªá´…á´€á´… @á´á´‡É´á´„Éªá´É´ á´˜á´€Ê€á´€ á´›Ê€á´€sÉ´Ò“á´‡Ê€ÉªÊ€ *á´„á´ÉªÉ´s* á´€ á´á´›Ê€á´ á´œsá´œá´€Ê€Éªá´.`
     });
   }
 
@@ -10113,7 +10245,7 @@ export async function handlePay(sock, msg, args, sender) {
   if (target === sender) {
     return sock.sendMessage(groupId, {
       text:
-`〒▽〒 ɴᴏ ᴘᴜᴇᴅᴇs ᴛʀᴀɴsғᴇʀɪʀᴛᴇ *ᴄᴏɪɴs* ᴀ ᴛɪ ᴍɪsᴍᴏ.`
+`ã€’▽〒 É´á´ á´˜á´œá´‡á´…á´‡s á´›Ê€á´€É´sÒ“á´‡Ê€ÉªÊ€á´›á´‡ *á´„á´ÉªÉ´s* á´€ á´›Éª á´Éªsá´á´.`
     });
   }
 
@@ -10126,8 +10258,8 @@ export async function handlePay(sock, msg, args, sender) {
   if (senderBank < amount) {
     return sock.sendMessage(groupId, {
       text:
-`〒▽〒 ɴᴏ ᴛɪᴇɴᴇs sᴜғɪᴄɪᴇɴᴛᴇs \`ᴄᴏɪɴs\` ᴇɴ ᴛᴜ ʙᴀɴᴄᴏ.
-> ᴅᴇᴘᴏsɪᴛᴀ ᴛᴜ ᴅɪɴᴇʀᴏ ᴄᴏɴ \`/ᴅ ᴀʟʟ\``
+`ã€’▽〒 É´á´ á´›Éªá´‡É´á´‡s sá´œÒ“Éªá´„Éªá´‡É´á´›á´‡s \`á´„á´ÉªÉ´s\` á´‡É´ á´›á´œ Ê™á´€É´á´„á´.
+> á´…á´‡á´˜á´sÉªá´›á´€ á´›á´œ á´…ÉªÉ´á´‡Ê€á´ á´„á´É´ \`/á´… á´€ÊŸÊŸ\``
     });
   }
 
@@ -10150,7 +10282,7 @@ const formattedAmount =
 
   return sock.sendMessage(groupId, {
     text:
-`(≧▽≦) ¡ ʟᴇ ᴛʀᴀɴsғᴇʀɪsᴛᴇ ᴄᴏʀʀᴇᴄᴛᴀᴍᴇɴᴛᴇ \`${formattedAmount}\` ᴀ *${username}* !`
+`(≧▽≦) ¡ ÊŸá´‡ á´›Ê€á´€É´sÒ“á´‡Ê€Éªsá´›á´‡ á´„á´Ê€Ê€á´‡á´„á´›á´€á´á´‡É´á´›á´‡ \`${formattedAmount}\` á´€ *${username}* !`
   });
 }
 
@@ -10515,8 +10647,7 @@ export async function handlePjAudio(
       {}
     );
 
-  const dir =
-    './audios';
+  const dir = AUDIO_CACHE_PATH;
 
   if (!fs.existsSync(dir))
     fs.mkdirSync(dir);
@@ -11800,7 +11931,7 @@ export async function handleDanbooru(
       msg.key.remoteJid,
       {
         text:
-`》*El tag no existe, puedes encontrarlo en la pagina oficial.*
+`ã€‹*El tag no existe, puedes encontrarlo en la pagina oficial.*
 ✿ *Pagina* \`https://danbooru.donmai.us/\``
       },
       {
@@ -11893,7 +12024,7 @@ export async function handleGelbooru(
       jid,
       {
         text:
-`》*El tag no existe, puedes encontrarlo en la pagina oficial.*
+`ã€‹*El tag no existe, puedes encontrarlo en la pagina oficial.*
 ✿ *Pagina* \`https://gelbooru.com/\``
       },
       {
@@ -12062,9 +12193,9 @@ export async function handleLigues(
       chatId,
       {
         text:
-`✧₊˚⊹♡ ᴛᴜs ʟɪɢᴜᴇs ♡⊹˚₊✧
+`✧₊˚⊹♡ á´›á´œs ÊŸÉªÉ¢á´œá´‡s ♡⊹˚₊✧
 
-　　❀ ɴᴏ ᴛɪᴇɴᴇs ʟɪɢᴜᴇs ᴇɴ ᴇsᴛᴇ ɢʀᴜᴘᴏ ❀`
+ã€€ã€€❀ É´á´ á´›Éªá´‡É´á´‡s ÊŸÉªÉ¢á´œá´‡s á´‡É´ á´‡sá´›á´‡ É¢Ê€á´œá´˜á´ ❀`
       },
       { quoted: msg }
     );
@@ -12110,7 +12241,7 @@ export async function handleLigues(
     sender.split('@')[0];
 
   let text =
-`✧₊˚⊹♡ ᴛᴜs ʟɪɢᴜᴇs ${username} ♡⊹˚₊✧
+`✧₊˚⊹♡ á´›á´œs ÊŸÉªÉ¢á´œá´‡s ${username} ♡⊹˚₊✧
 
 `;
 
@@ -12141,7 +12272,7 @@ export async function handleLigues(
 
     text +=
 `❀ ${position} ❀ *${characterName}*
-　　› \`ᴀᴍᴏʀ ${love}%\`
+ã€€ã€€› \`á´€á´á´Ê€ ${love}%\`
 
 `;
   }
@@ -12153,7 +12284,7 @@ export async function handleLigues(
       : '1°';
 
   text +=
-`> ✧ ᴘáɢɪɴᴀ ${page} ᴅᴇ ${totalPages} \`ᴜsᴀ /ligues ${nextPage}\` ✧`;
+`> ✧ á´˜áɢɪɴᴀ ${page} á´…á´‡ ${totalPages} \`á´œsá´€ /ligues ${nextPage}\` ✧`;
 
   return sock.sendMessage(
     chatId,
@@ -12261,8 +12392,8 @@ export async function handleTopWaifu(
       msg.key.remoteJid,
       {
         text:
-`♯ ɴᴏ ʜᴀʏ ʟɪɢᴜᴇs ᴇɴ ᴇsᴛᴇ ɢʀᴜᴘᴏ
-　⁀➷ ᴜsᴀ ʟɪɢᴜᴇ \`Personaje\``
+`♯ É´á´ Êœá´€Ê ÊŸÉªÉ¢á´œá´‡s á´‡É´ á´‡sá´›á´‡ É¢Ê€á´œá´˜á´
+ã€€⁀➷ á´œsá´€ ÊŸÉªÉ¢á´œá´‡ \`Personaje\``
       },
       {
         quoted: msg
@@ -12293,9 +12424,9 @@ export async function handleTopWaifu(
     );
 
   let text =
-`✧₊˚⊹♡ 㬏 ᴡᴀɪғᴜ ᴛᴏᴘ ” ʀᴀɴᴋɪɴɢ ᴅᴇ ʟɪɢᴜᴇs ♡⊹˚₊✧
+`✧₊˚⊹♡ ã¬ á´¡á´€ÉªÒ“á´œ á´›á´á´˜ ” Ê€á´€É´á´‹ÉªÉ´É¢ á´…á´‡ ÊŸÉªÉ¢á´œá´‡s ♡⊹˚₊✧
 
-　　✧ ᴘáɢɪɴᴀ ${safePage}/${pages} ✧
+ã€€ã€€✧ á´˜áɢɪɴᴀ ${safePage}/${pages} ✧
 
 `;
 
@@ -12343,8 +12474,8 @@ export async function handleTopWaifu(
 
     text +=
 `♯ ${pos}. ${medal} ${user.name}
-　⁀➷ ᴛᴏᴛᴀʟ: ${user.total}% ⋆ ʟɪɢᴜᴇs: ${user.ligues} ⋆ ᴍáx: ${user.max}%
-　　[${bar}]
+ã€€⁀➷ á´›á´á´›á´€ÊŸ: ${user.total}% ⋆ ÊŸÉªÉ¢á´œá´‡s: ${user.ligues} ⋆ á´áx: ${user.max}%
+ã€€ã€€[${bar}]
 
 `;
 
@@ -12353,7 +12484,7 @@ export async function handleTopWaifu(
   }
 
   text +=
-`　　✧ ᴘáɢɪɴᴀ ${safePage}/${pages} ⋆ ᴜsᴀ /topwaifu ${Math.min(safePage+1,pages)} ✧`;
+`ã€€ã€€✧ á´˜áɢɪɴᴀ ${safePage}/${pages} ⋆ á´œsá´€ /topwaifu ${Math.min(safePage+1,pages)} ✧`;
 
   await sock.sendMessage(
     msg.key.remoteJid,
@@ -12394,7 +12525,7 @@ export async function handleLigue(sock, msg, args, sender) {
   user.waifu.groupLigues[chatId] ??= {};
 
   if (user.waifu.groupLigues[chatId]?.[character.key]) {
-    return sock.sendMessage(msg.key.remoteJid, { text: `♯ ʏᴀ ᴇsᴛᴀs ʟɪɢᴀᴅᴏ ᴄᴏɴ \`${character.name}\`` }, { quoted: msg });
+    return sock.sendMessage(msg.key.remoteJid, { text: `♯ Êá´€ á´‡sá´›á´€s ÊŸÉªÉ¢á´€á´…á´ á´„á´É´ \`${character.name}\`` }, { quoted: msg });
   }
 
   const existingLigueOwner = Object.entries(db.users || {}).find(
@@ -12406,7 +12537,7 @@ export async function handleLigue(sock, msg, args, sender) {
   if (existingLigueOwner) {
     const [ownerId, ownerData] = existingLigueOwner;
     const ownerName = ownerData?.name || ownerId.split('@')[0];
-    return sock.sendMessage(msg.key.remoteJid, { text: `✧ ꒰ ɴᴏ ᴘᴜᴇᴅᴇs ʟɪɢᴀʀ ᴄᴏɴ \`${character.name}\` ʏᴀ ᴇsᴛᴀ ᴄᴏɴ \`${ownerName}\`꒱ ✧` }, { quoted: msg });
+    return sock.sendMessage(msg.key.remoteJid, { text: `✧ ê’° É´á´ á´˜á´œá´‡á´…á´‡s ÊŸÉªÉ¢á´€Ê€ á´„á´É´ \`${character.name}\` Êá´€ á´‡sá´›á´€ á´„á´É´ \`${ownerName}\`ê’± ✧` }, { quoted: msg });
   }
 
   const CD = 20 * 60 * 1000;
@@ -12417,7 +12548,7 @@ export async function handleLigue(sock, msg, args, sender) {
     const leftSeconds = Math.ceil((CD - (Date.now() - lastLigue)) / 1000);
     const leftMinutes = Math.floor(leftSeconds / 60);
     const seconds = leftSeconds % 60;
-    return sock.sendMessage(chatId, { text: `✧ ꒰ ᴇsᴘᴇʀᴀ \`${leftMinutes} ᴍɪɴᴜᴛᴏs ${seconds} sᴇɢᴜɴᴅᴏs\` ᴘᴀʀᴀ ᴠᴏʟᴠᴇʀ ᴀ ʟɪɢᴀʀ ꒱ ✧` }, { quoted: msg });
+    return sock.sendMessage(chatId, { text: `✧ ê’° á´‡sá´˜á´‡Ê€á´€ \`${leftMinutes} á´ÉªÉ´á´œá´›á´s ${seconds} sá´‡É¢á´œÉ´á´…á´s\` á´˜á´€Ê€á´€ á´ á´ÊŸá´ á´‡Ê€ á´€ ÊŸÉªÉ¢á´€Ê€ ê’± ✧` }, { quoted: msg });
   }
 
   user.waifu.lastLigueByChat[chatId] = Date.now();
@@ -12558,7 +12689,7 @@ export async function handleRomper(
       jid,
       {
         text:
-`♯ ɴᴏ ᴇsᴛᴀs ʟɪɢᴀᴅᴏ ᴄᴏɴ \`${character.name}\``
+`♯ É´á´ á´‡sá´›á´€s ÊŸÉªÉ¢á´€á´…á´ á´„á´É´ \`${character.name}\``
       },
       {
         quoted: msg
@@ -12615,8 +12746,8 @@ export async function handleRomper(
     jid,
     {
       text:
-`♯ ʜᴀs ʀᴏᴍᴘɪᴅᴏ ᴛᴜ ʟɪɢᴜᴇ ᴄᴏɴ \`${character.name}\`
-> ⁀➷ ʏᴀ ɴᴏ ᴇsᴛᴀs ʟɪɢᴀᴅᴏ ᴄᴏɴ ᴇʟʟᴀ`
+`♯ Êœá´€s Ê€á´á´á´˜Éªá´…á´ á´›á´œ ÊŸÉªÉ¢á´œá´‡ á´„á´É´ \`${character.name}\`
+> ⁀➷ Êá´€ É´á´ á´‡sá´›á´€s ÊŸÉªÉ¢á´€á´…á´ á´„á´É´ á´‡ÊŸÊŸá´€`
     },
     {
       quoted: msg
@@ -12682,40 +12813,7 @@ export async function handleAzzDelText(
 }
 
 
-function getStaffProfile(staffId) {
 
-  db.staffProfiles ??= {};
-
-  db.staffProfiles[
-    staffId
-  ] ??= {
-    status: 0,
-    completedSeries: []
-  };
-
-  const profile =
-    db.staffProfiles[
-      staffId
-    ];
-
-  profile.status =
-    Number(
-      profile.status
-    ) || 0;
-
-  if (
-    !Array.isArray(
-      profile.completedSeries
-    )
-  ) {
-
-    profile.completedSeries = [];
-
-  }
-
-  return profile;
-
-}
 
 async function resolvePhoneToLid(sock, phone) {
   const normalizedPhone =
@@ -13251,20 +13349,7 @@ function canRepairCharacterMedia(character, sender) {
   return isCreator || isMainOwner || isSecondaryOwner || isStaff;
 }
 
-function rewardInvalidMediaRepair(character, repairer) {
-  // Una recompensa por personaje evita cobrar repetidamente por el mismo arreglo.
-  if (character.invalidMediaRepairRewardedAt) return null;
 
-  const profile = getStaffProfile(repairer);
-  profile.status = (Number(profile.status) || 0) + INVALID_MEDIA_REPAIR_REWARD;
-  character.invalidMediaRepairRewardedAt = Date.now();
-  character.invalidMediaRepairRewardedBy = repairer;
-
-  saveDB();
-  saveCharacters();
-
-  return profile.status;
-}
 
 async function notifyEvents(sock, text, mentions = []) {
   if (!db.eventsGroup) return;
@@ -13336,133 +13421,9 @@ async function handleEvents(sock, msg, jid, sender, args) {
   }, { quoted: msg });
 }
 
-function getStaffRank(status) {
 
-  const ranks = db.staffRanks || [
 
-    {
-  name:
-    "Staff Maestro",
-  min: 6000
-},
 
-{
-  name:
-    "Staff Avanzado",
-  min: 10000
-},
-
-{
-  name:
-    "Staff Superior",
-  min: 16000
-},
-
-{
-  name:
-    "Staff Profesional",
-  min: 25000
-},
-
-{
-  name:
-    "Staff Experto Plus",
-  min: 40000
-},
-
-{
-  name:
-    "Staff Veterano",
-  min: 60000
-},
-
-{
-  name:
-    "Staff Élite",
-  min: 90000
-},
-
-{
-  name:
-    "Staff Diamante",
-  min: 130000
-},
-
-{
-  name:
-    "Staff Legendario",
-  min: 180000
-},
-
-{
-  name:
-    "Staff Supremo",
-  min: 250000
-},
-
-{
-  name:
-    "Staff Campeón",
-  min: 350000
-},
-
-{
-  name:
-    "Staff Máximo",
-  min: 500000
-}
-
-  ].map(rank => ({
-    name: String(rank.name),
-    min: Number(rank.min)
-  })).sort((a, b) => a.min - b.min);
-
-  let current =
-    ranks[0];
-
-  for (
-    const rank of ranks
-  ) {
-
-    if (
-      status >=
-      rank.min
-    ) {
-
-      current = rank;
-
-    }
-
-  }
-
-  return current;
-
-}
-
-function getStaffRanks() {
-  db.staffRanks ??= [
-    { name: "Staff Maestro", min: 6000 },
-    { name: "Staff Avanzado", min: 10000 },
-    { name: "Staff Superior", min: 16000 },
-    { name: "Staff Profesional", min: 25000 },
-    { name: "Staff Experto Plus", min: 40000 },
-    { name: "Staff Veterano", min: 60000 },
-    { name: "Staff Élite", min: 90000 },
-    { name: "Staff Diamante", min: 130000 },
-    { name: "Staff Legendario", min: 180000 },
-    { name: "Staff Supremo", min: 250000 },
-    { name: "Staff Campeón", min: 350000 },
-    { name: "Staff Máximo", min: 500000 }
-  ];
-
-  return db.staffRanks
-    .map(rank => ({
-      name: String(rank.name),
-      min: Number(rank.min)
-    }))
-    .filter(rank => rank.name && Number.isFinite(rank.min) && rank.min >= 0)
-    .sort((a, b) => a.min - b.min);
-}
 
 async function handleStaffRanks(sock, msg) {
   const ranks = getStaffRanks();
@@ -14299,7 +14260,7 @@ const expectedTotal = Number(cachedInfo.total);
       msg.key.remoteJid,
       {
         text:
-          "》 La serie tiene creadores distintos\n" +
+          "ã€‹ La serie tiene creadores distintos\n" +
           creatorsDisplay
             .map(name => `✿ ${name}`)
             .join("\n") +
@@ -14362,23 +14323,15 @@ const expectedTotal = Number(cachedInfo.total);
 
   }
 
-  const reward =
-    registeredTotal * 1000;
-
-  profile.status +=
-
-    reward;
-
-  profile
-
-    .completedSeries
-
-    .push(
-
-      seriesKey
-
-    );
-
+  const reward = registeredTotal * 1000;
+  awardStaffStatus(staffContext, {
+    staffId: creator,
+    amount: reward,
+    action: 'create_serie_complete',
+    actor: creator,
+    eventId: `${STAFF_REWARD_IDS.CREATE_SERIE_COMPLETE}:${seriesKey}`
+  });
+  profile.completedSeries.push(seriesKey);
   saveDB();
 
   const rank =
@@ -14649,7 +14602,7 @@ export async function handleSetClaimMsg(sock, msg, args, jid, sender) {
   if (!text) {
     return sock.sendMessage(jid,{
       text:
-`《✧》Debes incluir las variables *$user* y *$character* en el mensaje.
+`ã€Š✧》Debes incluir las variables *$user* y *$character* en el mensaje.
 
 > Ejemplos de mensajes:
 > *#setclaimmsg $user ha reclamado el personaje $character!*
@@ -14665,19 +14618,19 @@ export async function handleSetClaimMsg(sock, msg, args, jid, sender) {
 
     return sock.sendMessage(jid,{
       text:
-`《✧》Debes incluir las variables *$user* y *$character* en el mensaje.`
+`ã€Š✧》Debes incluir las variables *$user* y *$character* en el mensaje.`
     },{ quoted: msg });
   }
 
 if (/\d/.test(text)) {
   return sock.sendMessage(jid,{
-    text:'《✧》No puedes incluir números en el mensaje de reclamación.'
+    text:'ã€Š✧》No puedes incluir números en el mensaje de reclamación.'
   },{ quoted: msg });
 }
 
   if (text.length > 70) {
     return sock.sendMessage(jid,{
-      text:'《✧》El mensaje no puede superar los *70 caracteres*.'
+      text:'ã€Š✧》El mensaje no puede superar los *70 caracteres*.'
     },{ quoted: msg });
   }
 
@@ -15126,6 +15079,13 @@ function buildRwCaption(character, estadoTxt, creatorName, sender) {
   return applyLangStyle(text, lang);
 }
 
+// Credenciales de Danbooru desde .env (sin ellas se usa la búsqueda sin login)
+function getDanbooruCredentials() {
+  const login = process.env.DANBOORU_LOGIN;
+  const api_key = process.env.DANBOORU_API_KEY;
+  return login && api_key ? { login, api_key } : null;
+}
+
 async function getDanbooruImageWithAuth(tag, opts?: { allowExplicit?: boolean }) {
   const creds = getDanbooruCredentials();
   if (!creds || !creds.login || !creds.api_key) return null;
@@ -15237,11 +15197,11 @@ for (let attempt = 0; attempt < maxAttempts; attempt++) {
 
   await notifyEvents(
     globalThis.MAIN_BOT_SOCK || sock,
-    `「✘」 \`Error de imagen Personaje\`\n\n` +
+    `ã€Œ✘」 \`Error de imagen Personaje\`\n\n` +
     `➙ Nombre: \`${character.name || '(sin nombre)'}\`\n` +
     `➙ ID: \`${character.id || '(sin ID)'}\`\n` +
     `➙ Creador: \`${creatorName}\`\n\n` +
-    `> 「◇」 No se encontró una imagen válida.`
+    `> ã€Œ◇」 No se encontró una imagen válida.`
   );
 } catch (reportError) {
   console.error('[RW] No se pudo enviar el reporte al grupo de eventos', reportError?.message || reportError);
@@ -15590,8 +15550,7 @@ try {
 
   const permitido =
     isMainOwnerId(sender) ||
-    isSecondaryOwnerId(sender) ||
-    isStaffOwner;
+    isSecondaryOwnerId(sender);
 
 if (!permitido) {
     return;
@@ -15606,7 +15565,7 @@ if (!permitido) {
       msg.key.remoteJid,
       {
         text:
-`「☆」𝐈𝐧𝐟𝐨𝐫𝐦𝐚𝐜𝐢𝐨́𝐧 𝐝𝐞𝐥 𝐕𝐞𝐡𝐢́𝐜𝐮𝐥𝐨
+`ã€Œ☆」Información del Vehículo
 
 ◈ Uso ╋ \`/cinfo ID\`
 
@@ -15671,7 +15630,7 @@ const cantidadImagenes = car.images?.length || 0;
     ).length;
 
   const text =
-`「☆」𝐈𝐧𝐟𝐨𝐫𝐦𝐚𝐜𝐢𝐨́𝐧 𝐝𝐞𝐥 𝐕𝐞𝐡𝐢́𝐜𝐮𝐥𝐨
+`ã€Œ☆」Información del Vehículo
 
 ◈ ID ╋ \`${car.id}\`
 ♡ Nombre ╋ \`${car.carName || 'Sin nombre'}\`
@@ -15713,8 +15672,8 @@ export async function handleCn(sock, msg, groupId, sender) {
         msg.key.remoteJid,
         {
           text:
-            `𖤛 Dᴇbᴇs ᴇsρᴇrɴr \`${formatCooldown(existingCooldown)}\` ` +
-            `ρɴrɴ voʟvᴇr ɴ ᴠsɴr \`${db.prefix || '/'}cn\` .`
+            `𖤛 Dá´‡bá´‡s á´‡sÏá´‡rÉ´r \`${formatCooldown(existingCooldown)}\` ` +
+            `ÏÉ´rÉ´ voÊŸvá´‡r É´ á´ sÉ´r \`${db.prefix || '/'}cn\` .`
         },
         { quoted: msg }
       );
@@ -15763,15 +15722,15 @@ export async function handleCn(sock, msg, groupId, sender) {
         msg.key.remoteJid,
         {
           text:
-            `𖤛 Dᴇbᴇs ᴇsρᴇrɴr \`${formatCooldown(cooldown.remainingMs)}\` ` +
-            `ρɴrɴ voʟvᴇr ɴ ᴠsɴr \`${db.prefix || '/'}cn\` .`
+            `𖤛 Dá´‡bá´‡s á´‡sÏá´‡rÉ´r \`${formatCooldown(cooldown.remainingMs)}\` ` +
+            `ÏÉ´rÉ´ voÊŸvá´‡r É´ á´ sÉ´r \`${db.prefix || '/'}cn\` .`
         },
         { quoted: msg }
       );
     }
 
     const owner = car.claimedBy?.[groupId];
-    const state = owner ? 'Rᴇᴘʟɴmɴdo' : 'Dιsρoᴛιbʟᴇ';
+    const state = owner ? 'Rá´‡á´˜ÊŸÉ´mÉ´do' : 'DÎ¹sÏoá´›Î¹bÊŸá´‡';
     const prefix =
       typeof db.prefix === 'string' && db.prefix.length > 0
         ? db.prefix
@@ -15786,16 +15745,16 @@ export async function handleCn(sock, msg, groupId, sender) {
     await saveDB();
 
     const caption =
-`■ Cɴrro : *${car.carName}*
+`■ CÉ´rro : *${car.carName}*
 
-☆ Rɴᴛgo : *${car.rarity || 'Sin rango'}*
-⛀ Prᴇᴘιo : \`${Number(car.price || 0).toLocaleString('es-CL')}\`
-𖤛 Vᴇʟoᴘιdɴd : \`${car.speed || 0} KM/H\`
-❀ Aᴘᴇʟᴇrɴᴘιoᴛ : \`${Number.isFinite(Number(car.acceleration)) && Number(car.acceleration) > 0 ? car.acceleration : 'Pendiente'}\`
-♧ Estɴdo : *${state}*
-♡ Asoᴘιɴdo : *${car.personaje || 'No asociado'}*
+☆ RÉ´á´›go : *${car.rarity || 'Sin rango'}*
+⛀ Prá´‡á´˜Î¹o : \`${Number(car.price || 0).toLocaleString('es-CL')}\`
+𖤛 Vá´‡ÊŸoá´˜Î¹dÉ´d : \`${car.speed || 0} KM/H\`
+❀ Aá´˜á´‡ÊŸá´‡rÉ´á´˜Î¹oá´› : \`${Number.isFinite(Number(car.acceleration)) && Number(car.acceleration) > 0 ? car.acceleration : 'Pendiente'}\`
+♧ EstÉ´do : *${state}*
+♡ Asoá´˜Î¹É´do : *${car.personaje || 'No asociado'}*
 
-> Rᴇᴘʟɴ́mɴʟo ᴘoᴛ *${prefix}cv* ᴘιtɴᴛdo ᴇstᴇ mᴇᴛsɴjᴇ`;
+> Rá´‡á´˜ÊŸÉ´ÌmÉ´ÊŸo á´˜oá´› *${prefix}cv* á´˜Î¹tÉ´á´›do á´‡stá´‡ má´‡á´›sÉ´já´‡`;
 
     await sock.sendMessage(
       msg.key.remoteJid,
@@ -15953,9 +15912,9 @@ export async function handleGarage(sock, msg, args, groupId, sender) {
       msg.key.remoteJid,
       {
         text:
-          `❀ Aᴠtos Rᴇᴘʟɴmɴdos ❀\n` +
-          `❦ Usᴠɴrιo: \`${db.users?.[sender]?.name || sender.split('@')[0]}\`\n` +
-          '♡ Aᴠtos: `(0)`\n\n' +
+          `❀ Aá´ tos Rá´‡á´˜ÊŸÉ´mÉ´dos ❀\n` +
+          `❦ Usá´ É´rÎ¹o: \`${db.users?.[sender]?.name || sender.split('@')[0]}\`\n` +
+          '♡ Aá´ tos: `(0)`\n\n' +
           '> No tienes autos reclamados en este grupo.'
       },
       { quoted: msg }
@@ -15977,11 +15936,11 @@ export async function handleGarage(sock, msg, args, groupId, sender) {
     `» \`${car.carName || 'Auto sin nombre'}\` 𖤛 \`${getSpeed(car)}km\` ✶ \`${Number.isFinite(Number(car.acceleration)) && Number(car.acceleration) > 0 ? car.acceleration : 'Pendiente'}\``
   );
   const text =
-    `❀ Aᴠtos Rᴇᴘʟɴmɴdos ❀\n` +
-    `❦ Usᴠɴrιo: \`${db.users?.[sender]?.name || sender.split('@')[0]}\`\n` +
-    `♡ Aᴠtos: \`(${ownedCars.length})\`\n\n` +
+    `❀ Aá´ tos Rá´‡á´˜ÊŸÉ´mÉ´dos ❀\n` +
+    `❦ Usá´ É´rÎ¹o: \`${db.users?.[sender]?.name || sender.split('@')[0]}\`\n` +
+    `♡ Aá´ tos: \`(${ownedCars.length})\`\n\n` +
     `${rows.join('\n')}\n\n` +
-    `> ❦ *Pɴ́gιᴛɴ *${page.page}* dᴇ *${page.pageCount}**`;
+    `> ❦ *PÉ´ÌgÎ¹á´›É´ *${page.page}* dá´‡ *${page.pageCount}**`;
 
   return sock.sendMessage(
     msg.key.remoteJid,
@@ -16060,13 +16019,13 @@ export async function handleGiftShop(sock, msg) {
   const shop = ensureGiftShop();
   const jid = msg.key.remoteJid;
   
-  let texto = '꒰ ♡ ꒱ Ƭιεηԃα ԃε Rεɠαʅσʂ ꒰ ♡ ꒱\n\n';
+  let texto = 'ê’° ♡ ê’± Æ¬Î¹ÎµÎ·ÔƒÎ± ÔƒÎµ RÎµÉ Î±Ê…ÏƒÊ‚ ê’° ♡ ê’±\n\n';
   
   const ids = Object.keys(shop).sort((a, b) => Number(a) - Number(b));
   for (const id of ids) {
     const g = shop[id];
     texto += '♡⃕ ' + id + ' » `' + fancyGiftName(g.name) + '`\n';
-    texto += '💎 ' + formatGiftPrice(g.price) + ' ɠεɱαʂ\n\n';
+    texto += '💎 ' + formatGiftPrice(g.price) + ' É ÎµÉ±Î±Ê‚\n\n';
   }
   
   texto += '> 🛒 Compra con /giftbuy ID o nombre.';
@@ -16116,7 +16075,7 @@ function getUserGiftInventory(groupId, userId) {
 }
 
 function __giftFancyLocal(str) {
-  const map = { 'a': 'α', 'e': 'ε', 'i': 'ι', 'l': 'ʅ', 'n': 'η', 'o': 'σ', 'u': 'υ', 'y': 'ყ' };
+  const map = { 'a': 'Î±', 'e': 'Îµ', 'i': 'Î¹', 'l': 'Ê…', 'n': 'Î·', 'o': 'Ïƒ', 'u': 'Ï…', 'y': 'áƒ§' };
   return String(str || '').split('').map(ch => map[ch] || ch).join('');
 }
 
@@ -16143,7 +16102,7 @@ export async function handleGiftBuy(sock, msg, args, sender, jid) {
   }
 
   if (!giftId) {
-    return sock.sendMessage(jid, { text: '◈ Nσ ɦαყ nιngυn rεgαlσ cσn εsε nσmbrε.\n> Usα */giftshop* pαrα vεr lαs σpcισnεs dιspσnιblεs. 𖴓' }, { quoted: msg });
+    return sock.sendMessage(jid, { text: '◈ NÏƒ É¦Î±áƒ§ nÎ¹ngÏ…n rÎµgÎ±lÏƒ cÏƒn ÎµsÎµ nÏƒmbrÎµ.\n> UsÎ± */giftshop* pÎ±rÎ± vÎµr lÎ±s ÏƒpcÎ¹ÏƒnÎµs dÎ¹spÏƒnÎ¹blÎµs. 𖴓' }, { quoted: msg });
   }
 
   const gift = shop[giftId];
@@ -16171,11 +16130,11 @@ export async function handleGiftBuy(sock, msg, args, sender, jid) {
 
   return sock.sendMessage(jid, {
     text:
-      '✦ Cσɱρɾαstε `' + __giftFancyLocal(gift.name) + '` !\n\n' +
-      '> ✦ Cαηƚιԃαԃ: `1`\n' +
-      '> ✦ Ƭσƚαʅ εη ιηvεηƚαɾισ: `' + totalOwned + '`\n' +
-      '> ✦ 💎 Gεɱαʂ ɾεʂƚαηƚεʂ: `' + user.gems.toLocaleString() + '`\n\n' +
-      '> ❥ Usα `/giftgive ' + gift.name + ' / NombreWaifu` ραɾα ɾεɠαʅαɾʅσ.'
+      '✦ CÏƒÉ±ÏÉ¾Î±stÎµ `' + __giftFancyLocal(gift.name) + '` !\n\n' +
+      '> ✦ CÎ±Î·ÆšÎ¹ÔƒÎ±Ôƒ: `1`\n' +
+      '> ✦ Æ¬ÏƒÆšÎ±Ê… ÎµÎ· Î¹Î·vÎµÎ·ÆšÎ±É¾Î¹Ïƒ: `' + totalOwned + '`\n' +
+      '> ✦ 💎 GÎµÉ±Î±Ê‚ É¾ÎµÊ‚ÆšÎ±Î·ÆšÎµÊ‚: `' + user.gems.toLocaleString() + '`\n\n' +
+      '> ❥ UsÎ± `/giftgive ' + gift.name + ' / NombreWaifu` ÏÎ±É¾Î± É¾ÎµÉ Î±Ê…Î±É¾Ê…Ïƒ.'
   }, { quoted: msg });
 }
 
@@ -16211,7 +16170,7 @@ export async function handleGiftGive(sock, msg, args, sender, jid) {
   }
   if (!giftId) {
     return sock.sendMessage(jid, {
-      text: '◈ Nσ ɦαყ nιngυn rεgαlσ cσn εsε nσmbrε.\n> Usα */giftshop* pαrα vεr lαs σpcισnεs dιspσnιblεs. 𖴓'
+      text: '◈ NÏƒ É¦Î±áƒ§ nÎ¹ngÏ…n rÎµgÎ±lÏƒ cÏƒn ÎµsÎµ nÏƒmbrÎµ.\n> UsÎ± */giftshop* pÎ±rÎ± vÎµr lÎ±s ÏƒpcÎ¹ÏƒnÎµs dÎ¹spÏƒnÎ¹blÎµs. 𖴓'
     }, { quoted: msg });
   }
 
@@ -16294,7 +16253,7 @@ export async function handleGiftGive(sock, msg, args, sender, jid) {
 
   let sent = null;
   try {
-    sent = await sock.sendMessage(jid, { text: 'Eᴛtrᴇgɴᴛdoʟᴇ ᴇʟ rᴇgɴʟo...' }, { quoted: msg });
+    sent = await sock.sendMessage(jid, { text: 'Eá´›trá´‡gÉ´á´›doÊŸá´‡ á´‡ÊŸ rá´‡gÉ´ÊŸo...' }, { quoted: msg });
   } catch (e) {
     console.error('[GIFTGIVE] Error enviando mensaje inicial:', e?.message || e);
   }
@@ -16302,12 +16261,12 @@ export async function handleGiftGive(sock, msg, args, sender, jid) {
   await new Promise(resolve => setTimeout(resolve, 3000));
 
   let design =
-    '۶ৎ Lε rεgαlαstε ' + __giftFancyLocal(shop[giftId].name) + ' α `' + __giftFancyLocal(charName) + '`.' +
-    '\n> ✦ Amσr gαnαdσ: `+' + actualGain + '%`' +
-    '\n> ✦ Amσr αctυαl: `' + newLove + '% / 100%`';
+    'Û¶à§Ž LÎµ rÎµgÎ±lÎ±stÎµ ' + __giftFancyLocal(shop[giftId].name) + ' Î± `' + __giftFancyLocal(charName) + '`.' +
+    '\n> ✦ AmÏƒr gÎ±nÎ±dÏƒ: `+' + actualGain + '%`' +
+    '\n> ✦ AmÏƒr Î±ctÏ…Î±l: `' + newLove + '% / 100%`';
 
   if (newLove >= 100) {
-    design += '\n> ✧ ¡Amσr αl `100%`!';
+    design += '\n> ✧ ¡Amσr Î±l `100%`!';
   }
 
   if (sent && sent.key && sent.key.id) {
@@ -16337,13 +16296,13 @@ export async function handleGives(sock, msg, jid, sender) {
   if (!entries.length) {
     return sock.sendMessage(jid, {
       text:
-        '꒰ ♡ ꒱ Ƭυʂ Rεɠαʅσʂ ꒰ ♡ ꒱\n\n' +
+        'ê’° ♡ ê’± Æ¬Ï…Ê‚ RÎµÉ Î±Ê…ÏƒÊ‚ ê’° ♡ ê’±\n\n' +
         '> ◈ No tienes regalos en este grupo.\n\n' +
         '> ❥ Compra uno con /giftbuy'
     }, { quoted: msg });
   }
 
-  let texto = '꒰ ♡ ꒱ Ƭυʂ Rεɠαʅσʂ εη εʂƚε ɠɾυρσ ꒰ ♡ ꒱\n\n';
+  let texto = 'ê’° ♡ ê’± Æ¬Ï…Ê‚ RÎµÉ Î±Ê…ÏƒÊ‚ ÎµÎ· ÎµÊ‚ÆšÎµ É É¾Ï…ÏÏƒ ê’° ♡ ê’±\n\n';
   let total = 0;
 
   for (const [giftId, count] of entries) {
@@ -16354,9 +16313,9 @@ export async function handleGives(sock, msg, jid, sender) {
     texto += '> ◈ ' + __giftFancyLocal(gift.name) + ' × `' + qty + '`\n';
   }
 
-  texto += '\n> ✦ Ƭσƚαʅ ɾεɠαʅσʂ: `' + total + '`\n';
-  texto += '\n> ❥ Usα `/giftgive Nombre / Waifu` ραɾα ɾεɠαʅαɾ.\n';
-  texto += '> ❥ Lσʂ ɾεɠαʅσʂ ʂση ρσɾ ɠɾυρσ.';
+  texto += '\n> ✦ Æ¬ÏƒÆšÎ±Ê… É¾ÎµÉ Î±Ê…ÏƒÊ‚: `' + total + '`\n';
+  texto += '\n> ❥ UsÎ± `/giftgive Nombre / Waifu` ÏÎ±É¾Î± É¾ÎµÉ Î±Ê…Î±É¾.\n';
+  texto += '> ❥ LÏƒÊ‚ É¾ÎµÉ Î±Ê…ÏƒÊ‚ Ê‚ÏƒÎ· ÏÏƒÉ¾ É É¾Ï…ÏÏƒ.';
 
   return sock.sendMessage(jid, { text: texto }, { quoted: msg });
 }
@@ -16376,7 +16335,7 @@ export async function handleWainfo(sock, msg, args, jid, sender) {
   if (!entries.length) {
     return sock.sendMessage(jid, {
       text:
-        'ꓰ ๑ ꓱ Wαιɳϝσ ꓰ ๑ ꓱ\n\n' +
+        'ê“° à¹‘ ê“± WÎ±Î¹É³ÏÏƒ ê“° à¹‘ ê“±\n\n' +
         '> ◈ No tienes waifus ligadas en este grupo.\n' +
         '> Usa /ligue Nombre.'
     }, { quoted: msg });
@@ -16446,20 +16405,20 @@ export async function handleWainfo(sock, msg, args, jid, sender) {
   const riskPercent = Math.min(100, Math.floor((elapsed / THREE_DAYS) * 100));
 
   const caption =
-       '꒰ 𔘓 ꒱ Wαιɳϝσ ꒰ 𔘓 ꒱\n\n' +
-        '୨୧ ' + fancy('NσɱႦɾҽ') + ' » `' + fancy(charName) + '`\n\n' +
+       'ê’° 𔘓 ê’± WÎ±Î¹É³ÏÏƒ ê’° 𔘓 ê’±\n\n' +
+        '• ' + fancy('NÏƒÉ±á‚¦É¾Ò½') + ' » `' + fancy(charName) + '`\n\n' +
         '♡ ' + fancy('Víɳƈυʅσ') + ' » \n' +
-        '「💗」 `' + fancy('Aϝιɳιԃαԃ|') + '`\n' +
+        'ã€Œ💗」 `' + fancy('AÏÎ¹É³Î¹ÔƒÎ±Ôƒ|') + '`\n' +
         '↳ *' + love + '% / 100%*\n\n' +
-        '「🎁」 `' + fancy('Rҽɠαʅσʂ ԃαԃσʂ') + '`\n' +
-        '↳ *' + gifts + ' ' + fancy('ɾҽɠαʅσʂ') + '*\n\n' +
-        '「📅」 `' + fancy('Fҽƈԋα ԃҽ ɾҽʅαƈιóɳ') + '`\n' +
+        'ã€Œ🎁」 `' + fancy('RÒ½É Î±Ê…ÏƒÊ‚ ÔƒÎ±ÔƒÏƒÊ‚') + '`\n' +
+        '↳ *' + gifts + ' ' + fancy('É¾Ò½É Î±Ê…ÏƒÊ‚') + '*\n\n' +
+        'ã€Œ📅」 `' + fancy('FÒ½ÆˆÔ‹Î± ÔƒÒ½ É¾Ò½Ê…Î±ÆˆÎ¹óɳ') + '`\n' +
         '↳ *' + dateStrFancy + '*\n\n' +
-        '「🎀」 `' + fancy('Úʅƚιɱσ ɾҽɠαʅσ') + '`\n' +
-        '↳ *' + (lastGiftName ? fancy(lastGiftName) : fancy('Aɳιʅʅσ')) + '*\n\n' +
-        '「☁️」 `' + fancy('PɾσႦαႦιʅιԃαԃ ԃҽ Ⴆαʝαɾ') + '`\n' +
-        '↳ *' + riskPercent + '% ' + fancy('ԃҽ ɾιҽʂɠσ') + '*\n\n' +
-        '> ꒰ ♡ ꒱ ' + fancy('Cυιԃα ƚυ αɱσɾ ყ ɳσ ԃҽʝҽʂ ԃҽ ɾҽɠαʅαɾʅҽ') + '. ♡'
+        'ã€Œ🎀」 `' + fancy('Úʅƚιɱσ É¾Ò½É Î±Ê…Ïƒ') + '`\n' +
+        '↳ *' + (lastGiftName ? fancy(lastGiftName) : fancy('AÉ³Î¹Ê…Ê…Ïƒ')) + '*\n\n' +
+        'ã€Œ☁️」 `' + fancy('PÉ¾Ïƒá‚¦Î±á‚¦Î¹Ê…Î¹ÔƒÎ±Ôƒ ÔƒÒ½ á‚¦Î±ÊÎ±É¾') + '`\n' +
+        '↳ *' + riskPercent + '% ' + fancy('ÔƒÒ½ É¾Î¹Ò½Ê‚É Ïƒ') + '*\n\n' +
+        '> ê’° ♡ ê’± ' + fancy('CÏ…Î¹ÔƒÎ± ÆšÏ… Î±É±ÏƒÉ¾ áƒ§ É³Ïƒ ÔƒÒ½ÊÒ½Ê‚ ÔƒÒ½ É¾Ò½É Î±Ê…Î±É¾Ê…Ò½') + '. ♡'
    
 
   let media = null;
@@ -17007,7 +16966,7 @@ export async function handleClaim(sock, msg, groupId, sender) {
     return sock.sendMessage(
       jid,
       {
-        text: '𐂂 𝘙𝘦𝘴𝘱𝘰𝘯𝘥𝘦 𝘦𝘭 𝘮𝘦𝘯𝘴𝘢𝘫𝘦 𝘥𝘦 `𝘳𝘸` 𝘱𝘢𝘳𝘢 𝘳𝘦𝘤𝘭𝘢𝘮𝘢𝘳𝘭𝘰.'
+        text: '𐂂 Responde el mensaje de `rw` para reclamarlo.'
       },
       { quoted: msg }
     );
@@ -17021,8 +16980,8 @@ export async function handleClaim(sock, msg, groupId, sender) {
       jid,
       {
         text:
-          '〩 𝘕𝘰 𝘩𝘢𝘺 𝘯𝘪𝘯𝘨𝘶𝘯 𝘱𝘦𝘳𝘴𝘰𝘯𝘢𝘫𝘦 𝘱𝘦𝘯𝘥𝘪𝘦𝘯𝘵𝘦.\n' +
-          '> 𝘏𝘢𝘻 𝘱𝘳𝘪𝘮𝘦𝘳𝘰 `/𝘳𝘸`.'
+          'ã€© No hay ningun personaje pendiente.\n' +
+          '> Haz primero `/rw`.'
       },
       { quoted: msg }
     );
@@ -17038,7 +16997,7 @@ export async function handleClaim(sock, msg, groupId, sender) {
       jid,
       {
         text:
-          '♛ Estᴇ ρᴇrsoᴛɴjᴇ ყɴ fᴠᴇ rᴇᴘʟɴmɴdo ρor `' + _ownerName + '`.'
+          '♛ Está´‡ Ïá´‡rsoá´›É´já´‡ áƒ§É´ fá´ á´‡ rá´‡á´˜ÊŸÉ´mÉ´do Ïor `' + _ownerName + '`.'
       },
       { quoted: msg }
     );
@@ -17077,8 +17036,8 @@ export async function handleClaim(sock, msg, groupId, sender) {
       jid,
       {
         text:
-          '〩 𝘕𝘰 𝘩𝘢𝘺 𝘯𝘪𝘯𝘨𝘶𝘯 𝘱𝘦𝘳𝘴𝘰𝘯𝘢𝘫𝘦 𝘱𝘦𝘯𝘥𝘪𝘦𝘯𝘵𝘦.\n' +
-          '> 𝘏𝘢𝘻 𝘱𝘳𝘪𝘮𝘦𝘳𝘰 `/𝘳𝘸`.'
+          'ã€© No hay ningun personaje pendiente.\n' +
+          '> Haz primero `/rw`.'
       },
       { quoted: msg }
     );
@@ -17113,7 +17072,7 @@ export async function handleClaim(sock, msg, groupId, sender) {
       jid,
       {
         text:
-          '♛ Estᴇ ρᴇʀsᴏɴᴀᴊᴇ ʏᴀ ᴇsᴛᴀ ᴿᴇᴄʟᴀᴍᴀᴅᴏ ᴘᴏʀ `' + _ownerName + '`.'
+          '♛ Está´‡ Ïá´‡Ê€sá´É´á´€á´Šá´‡ Êá´€ á´‡sá´›á´€ á´¿á´‡á´„ÊŸá´€á´á´€á´…á´ á´˜á´Ê€ `' + _ownerName + '`.'
       },
       { quoted: msg }
     );
@@ -17174,7 +17133,7 @@ export async function handleClaim(sock, msg, groupId, sender) {
 
   let claimText =
     owner.claimMsg ||
-    '✦ `$character` 𝘈𝘩𝘰𝘳𝘢 𝘦𝘴 𝘶𝘯𝘢 𝘤𝘰𝘭𝘭𝘦𝘤𝘪𝘰𝘯 𝘥𝘦 `$user`';
+    '✦ `$character` Ahora es una collecion de `$user`';
 
   claimText = claimText
     .replace(/\$user/g, owner.name || 'Usuario')
@@ -17438,7 +17397,7 @@ ${to.name}
 □ Personajes »
 ${totalDestino}
 
-⚠ Esta acción mover¿:
+⚠ Esta acción moverá:
 
 ➢ Todos los personajes
 ➢ Todos los alias
@@ -17766,22 +17725,22 @@ export async function handleAinfo(sock, msg, args, groupId) {
   // Codepoints CORRECTOS del bloque Limbu (U+19XX).
   // El patch anterior usaba U+1CXX (Lepcha) que se veia corrupto.
   const labelMap = {
-    'a': '\u1972',   // ɴ
-    'e': '\u1971',   // ᴇ
-    'i': '\u03B9',   // ι
-    'o': '\u1946',   // ᥆
-    'u': '\u1959'    // ᴠ
+    'a': '\u1972',   // É´
+    'e': '\u1971',   // á´‡
+    'i': '\u03B9',   // Î¹
+    'o': '\u1946',   // á¥†
+    'u': '\u1959'    // á´ 
   };
 
   const nameMap = {
-    'a': '\u1972',   // ɴ
-    'e': '\u1971',   // ᴇ
-    'i': '\u03B9',   // ι
-    'u': '\u1959',   // ᴠ
-    'l': '\u1963',   // ʟ
-    'n': '\u1952',   // ᴛ
-    'p': '\u03C1',   // ρ
-    'y': '\u10E7'    // ყ
+    'a': '\u1972',   // É´
+    'e': '\u1971',   // á´‡
+    'i': '\u03B9',   // Î¹
+    'u': '\u1959',   // á´ 
+    'l': '\u1963',   // ÊŸ
+    'n': '\u1952',   // á´›
+    'p': '\u03C1',   // Ï
+    'y': '\u10E7'    // áƒ§
   };
 
   function fLabel(text) {
@@ -17944,7 +17903,6 @@ export async function handleDelNameSerie(
 
   const alias =
     args
-      .slice(1)
       .join(' ')
       .toLowerCase()
       .trim();
@@ -18840,7 +18798,7 @@ export async function handleGiveAllHarem(
 
   const texto = [
 
-    "「♡」 @" +
+    "ã€Œ♡」 @" +
       sender.split("@")[0] +
       ", Estás seguro que deseas regalar todos tus personajes a *@"
       + nombreTarget +
@@ -19144,10 +19102,10 @@ export async function handleGiveAllHaremConfirm(
     " Has regalado con éxito todos tus personajes a *@" +
     nombreTarget +
     "*\n\n" +
-    "> ♤ \\`Personajes regalados:\\` *" +
+    "> ♤ `Personajes regalados:` *" +
     transferidos.length +
     "*\n" +
-    "> ₩ \\`Valor total:\\` *" +
+    "> ₩ `Valor total:` *" +
     valorTotal.toLocaleString("en-US") +
     "*";
 
@@ -19279,13 +19237,13 @@ export async function handleHarem(sock, msg, groupId, sender, args, mentioned) {
   // NUEVO DISEÑO DEL MENSAJE
   // ==========================================
   const txt = 
-    `*ᯓ★  ${username}  ◌Ⳋ𝅄*\n` +
-    `> ✿ Pᥱɾsoᥒᥲjᥱs » \`${harem.length}\`\n` +
-    `> ✿ Gᥲᥒᥲᥒᥴιᥲ » \`${gainStr}/h gems\`\n` +
+    `*★ ${username}  ◌Ⳋ𝅄*\n` +
+    `> ✿ Pá¥±É¾soá¥’á¥²já¥±s » \`${harem.length}\`\n` +
+    `> ✿ Gá¥²á¥’á¥²á¥’á¥´Î¹á¥² » \`${gainStr}/h gems\`\n` +
     `> ✿ En total  » \`${total}\` pjs\n` +
     `> ✿ Valor total  » \`${totalValueStr}\`\n\n` +
     `${charList}\n` +
-    `> ❀ _Pᥲɡιᥒᥲ *${page}* Ꮷᥱ *${pages}*_`;
+    `> ❀ _Pá¥²É¡Î¹á¥’á¥² *${page}* á§á¥± *${pages}*_`;
 
   await sock.sendMessage(msg.key.remoteJid, { text: txt }, { quoted: msg });
 }
@@ -19807,11 +19765,21 @@ export async function handleAddImg(sock, msg, args, jid, sender, isOwner, isMain
 
     try {
       fs.writeFileSync(fullPath, buffer);
-      imageCache.set(fullPath, buffer);
-      existingHashes.add(hash);
-      batchHashes.add(hash);
-      addedFiles.push(fileName);
-      added++;
+         imageCache.set(fullPath, buffer);
+
+         // STAFF_V2: Reward for adding image
+         if (canUseStaffCommand(staffContext, sender, 'addimg')) {
+             awardStaffStatus(staffContext, {
+               staffId: sender,
+               amount: 100,
+               action: 'add_image_to_character',
+               actor: sender,
+               eventId: `${STAFF_REWARD_IDS.ADD_IMAGE_TO_CHARACTER}:${character.key}:${fileName}`
+             });
+         }
+
+         addedFiles.push(fileName);
+         added++;
       nextIndex++;
     } catch (e) {
       console.log('[ADDIMG] Error guardando:', e?.message || e);
@@ -19855,9 +19823,9 @@ export async function handleAddImg(sock, msg, args, jid, sender, isOwner, isMain
     const __pixelsOk = __v.pixelsOk ? '✅️' : '❌️';
     return sock.sendMessage(jid, {
       text:
-        '✭ No ᥴυɱρᥣᥱ ᥣos ɾᥱɋυιsιstos.\n' +
-        '> ➤ Pᥱso: `' + __pesoText + '` Ꮷᥱ `5 MB` ' + __pesoOk + '\n' +
-        '> ➤ Pίxᥱᥣᥱx: `' + __pixelsText + '` Ꮷᥱ `' + MIN_LOCAL_IMAGE_PIXELS + '` ' + __pixelsOk + '\n' +
+        '✭ No á¥´Ï…É±Ïá¥£á¥± á¥£os É¾á¥±É‹Ï…Î¹sÎ¹stos.\n' +
+        '> ➤ Pá¥±so: `' + __pesoText + '` á§á¥± `5 MB` ' + __pesoOk + '\n' +
+        '> ➤ Pá½·xá¥±á¥£á¥±x: `' + __pixelsText + '` á§á¥± `' + MIN_LOCAL_IMAGE_PIXELS + '` ' + __pixelsOk + '\n' +
         '> ➤ ⱭɡɾᥱɡᥲᏧᥲs: `0` ❌️'
     }, { quoted: msg });
   }
@@ -19867,9 +19835,9 @@ export async function handleAddImg(sock, msg, args, jid, sender, isOwner, isMain
     const __pesoText = __v.weight > 0 ? formatWeightDisplay(__v.weight) : 'Desconocido';
     const __pixelsText = __v.area > 0 ? Number(__v.area).toLocaleString('en-US') : 'Desconocido';
     let __texto =
-      '✭ Iɱᥲɡᥱᥒ ⱭɡɾᥱɡᥲᏧᥲ ᥴοᥒ ᥱxιτο.\n' +
-      '> ➤ Pᥱso: `' + __pesoText + '` Ꮷᥱ `5 MB` ✅️\n' +
-      '> ➤ Pίxᥱᥣᥱx: `' + __pixelsText + '` Ꮷᥱ `' + MIN_LOCAL_IMAGE_PIXELS + '` ✅️\n' +
+      '✭ IÉ±á¥²É¡á¥±á¥’ ⱭɡɾᥱɡᥲᏧᥲ á¥´Î¿á¥’ á¥±xÎ¹Ï„Î¿.\n' +
+      '> ➤ Pá¥±so: `' + __pesoText + '` á§á¥± `5 MB` ✅️\n' +
+      '> ➤ Pá½·xá¥±á¥£á¥±x: `' + __pixelsText + '` á§á¥± `' + MIN_LOCAL_IMAGE_PIXELS + '` ✅️\n' +
       '> ➤ ⱭɡɾᥱɡᥲᏧᥲs: `' + added + '` ✅️';
     __texto += '\n\n> ✧ Personaje: `' + character.name + '`';
     __texto += '\n> ✧ Total local: `' + total + '/' + MAX_LOCAL_IMAGES + '`';
@@ -19972,8 +19940,8 @@ async function autoSaveCharacterImage(charKey, imageBuffer) {
     }
 
     
-    fs.writeFileSync(filePath, imageBuffer);
-    imageCache.set(filePath, imageBuffer);
+    fs.writeFileSync(filePath, finalBuffer);
+    imageCache.set(filePath, finalBuffer);
     console.log(`[AUTO-SAVE] Imagen guardada localmente: ${fileName}`);
     return true;
   } catch (e) {
@@ -20161,7 +20129,7 @@ export async function handleProfile(
   target
 ) {
   const design = db.commandDesigns.profile || {};
-  const title = design.title || '𝐏𝐞𝐫𝐟𝐢𝐥';
+  const title = design.title || 'Perfil';
   const separator = design.separator || '';
 
   const user = initUser(target);
@@ -20594,9 +20562,9 @@ export async function handleTopRachas(sock, msg, args) {
       msg.key.remoteJid,
       {
         text:
-`✧₊˚⊹♡  ᴛᴏᴘ ʀᴀᴄʜᴀs ᴅᴀɪʟʏ (ɢʟᴏʙᴀʟ) ♡⊹˚₊✧
+`✧₊˚⊹♡  á´›á´á´˜ Ê€á´€á´„Êœá´€s á´…á´€ÉªÊŸÊ (É¢ÊŸá´Ê™á´€ÊŸ) ♡⊹˚₊✧
 
-> ✧  ɴᴏ ʜᴀʏ ʀᴀᴄʜᴀs ʀᴇɢɪsᴛʀᴀᴅᴀs ✧`
+> ✧  É´á´ Êœá´€Ê Ê€á´€á´„Êœá´€s Ê€á´‡É¢Éªsá´›Ê€á´€á´…á´€s ✧`
       },
       { quoted: msg }
     );
@@ -20617,7 +20585,7 @@ export async function handleTopRachas(sock, msg, args) {
     );
 
   let text =
-`✧₊˚⊹♡  ᴛᴏᴘ ʀᴀᴄʜᴀs ᴅᴀɪʟʏ (ɢʟᴏʙᴀʟ) ♡⊹˚₊✧
+`✧₊˚⊹♡  á´›á´á´˜ Ê€á´€á´„Êœá´€s á´…á´€ÉªÊŸÊ (É¢ÊŸá´Ê™á´€ÊŸ) ♡⊹˚₊✧
 
 `;
 
@@ -20655,7 +20623,7 @@ export async function handleTopRachas(sock, msg, args) {
 
     text +=
 `♯ ${rank} *${user.name || 'Usuario'}*
-　⁀➷ ʀᴀᴄʜᴀ ${user.dailyStreak || 0} ᴅɪᴀs ⋆ ᴄᴏɪɴs ${coins.toLocaleString()}
+ã€€⁀➷ Ê€á´€á´„Êœá´€ ${user.dailyStreak || 0} á´…Éªá´€s ⋆ á´„á´ÉªÉ´s ${coins.toLocaleString()}
 
 `;
 
@@ -20664,11 +20632,11 @@ export async function handleTopRachas(sock, msg, args) {
 
   const nextPage =
     currentPage < pages
-      ? `ᴜsᴀ /toprachas ${currentPage + 1}`
-      : 'ᴜʟᴛɪᴍᴀ ᴘáɢɪɴᴀ';
+      ? `á´œsá´€ /toprachas ${currentPage + 1}`
+      : 'á´œÊŸá´›Éªá´á´€ á´˜áɢɪɴᴀ';
 
   text +=
-`> ✧  ᴘáɢɪɴᴀ ${currentPage}/${pages} ${nextPage} ✧`;
+`> ✧  á´˜áɢɪɴᴀ ${currentPage}/${pages} ${nextPage} ✧`;
 
   await sock.sendMessage(
     msg.key.remoteJid,
@@ -20757,7 +20725,7 @@ export async function handleTestTag(sock, msg, args) {
   const query = args.join(' ').trim();
   if (!query) {
     return sock.sendMessage(msg.key.remoteJid, {
-      text: 'вЧИ Uso:\n/testtag nombre\n/testtag id'
+      text: 'Ð²Ð§Ð˜ Uso:\n/testtag nombre\n/testtag id'
     }, { quoted: msg });
   }
 
@@ -20767,7 +20735,7 @@ export async function handleTestTag(sock, msg, args) {
 
   if (!char) {
     return sock.sendMessage(msg.key.remoteJid, {
-      text: 'вЧИ Personaje no encontrado.'
+      text: 'Ð²Ð§Ð˜ Personaje no encontrado.'
     }, { quoted: msg });
   }
 
@@ -20830,7 +20798,7 @@ export async function handleTestTag(sock, msg, args) {
     "✿ *" + fancyTestTag("Tag1 (Danbooru)") + "* » `" + fancyTestTag(tag1Display) + "`\n" +
     "✿ *" + fancyTestTag("Tag2 (Gelbooru)") + "* » `" + fancyTestTag(tag2Display) + "`\n\n" +
     "𖤓 *" + fancyTestTag("Imagenes locales") + "* » `" + localImagesCount + "`\n" +
-    "꩜ *" + fancyTestTag("Reclamaciones") + "* » `" + claimsCount + "`\n" +
+    "ê©œ *" + fancyTestTag("Reclamaciones") + "* » `" + claimsCount + "`\n" +
     "𖤐 *" + fancyTestTag("En Harem") + "* » `" + haremCount + "`\n\n" +
     "🜚 *" + fancyTestTag("Rareza") + "* » `" + fancyTestTag(char.rarity || "") + "`\n" +
     "✩ *" + fancyTestTag("Valor") + "* » `" + valorDisplay + "`\n" +
@@ -21576,11 +21544,11 @@ export async function handleWimage(
     );
 
   const caption =
-    `❀ *𝙽𝚘𝚖𝚋𝚛𝚎* » \`${char.name || 'Desconocido'}\`
-⚥ *𝙶é𝚗𝚎𝚛𝚘* » \`${char.gender || 'Desconocido'}\`
-❖ *𝙵𝚞𝚎𝚗𝚝𝚎* » \`${char.anime || 'Desconocido'}\`
-⍟ *𝙲𝚊𝚕𝚒𝚍𝚊𝚍* » \`${resolution}\`
-❬ *𝙿𝚎𝚜𝚘*  » \`${size}\``;
+    `❀ *Nombre* » \`${char.name || 'Desconocido'}\`
+⚥ *Género* » \`${char.gender || 'Desconocido'}\`
+❖ *Fuente* » \`${char.anime || 'Desconocido'}\`
+⍟ *Calidad* » \`${resolution}\`
+❬ *Peso*  » \`${size}\``;
 
       await sock.sendMessage(
     msg.key.remoteJid,
@@ -22468,12 +22436,12 @@ export async function handleLvl(sock, jid, msg, sender, explicitTarget = null) {
   }).join('');
 
   const text =
-    "➩ `" + estiloNombre(user.name || 'Usuario') + " ও`\n\n" +
-    "✶ ᴛιvᴇʟ ➛ `" + level + "`\n" +
-    "∞ ᴇxρᴇrιᴇᴛᴘια ➛ `" + nf(xp) + "`\n" +
-    "✧ ρrogrᴇѕo ➛ `" + nf(xpInLevel) + " ↹ " + nf(xpNeeded) + " (" + progress + "%)`\n" +
-    "≛ ρᴠᴇѕтo ➛ `" + rankLvl + " /top " + topPageLvl + "`\n\n" +
-    "⚘ ᴘoຕɴᴛᑯo⏳½ totɴꙆᴇ⏳½ `" + nf(user.totalCommands) + "`";
+    "➩ `" + estiloNombre(user.name || 'Usuario') + " à¦“`\n\n" +
+    "✶ á´›Î¹vá´‡ÊŸ ➛ `" + level + "`\n" +
+    "∞ á´‡xÏá´‡rÎ¹á´‡á´›á´˜Î¹Î± ➛ `" + nf(xp) + "`\n" +
+    "✧ Ïrográ´‡Ñ•o ➛ `" + nf(xpInLevel) + " ↹ " + nf(xpNeeded) + " (" + progress + "%)`\n" +
+    "≛ Ïá´ á´‡Ñ•Ñ‚o ➛ `" + rankLvl + " /top " + topPageLvl + "`\n\n" +
+    "⚘ á´˜oàº•É´á´›á‘¯o⏳½ totÉ´ê™†á´‡⏳½ `" + nf(user.totalCommands) + "`";
 
   await sock.sendMessage(jid, { text }, { quoted: msg });
 }
@@ -22545,7 +22513,7 @@ async function checkLevelTradeAccept(
       msg.key.remoteJid,
       {
         text:
-`╭─【 TRADE LVL 】─◆
+`╭─【 TRADE LVL ã€‘─◆
 
 ✓ Intercambio completado
 
@@ -22903,7 +22871,7 @@ const entradas = Object.entries(db.addpQueue || {});
         '🛑 /ADDP CANCELADO\n\n' +
         '◈ La cola ADDP fue detenida.\n' +
         '◈ Se eliminaron sus timers.\n' +
-        '◈ El watchdog ya no podr¿ recuperarla.'
+        '◈ El watchdog ya no podrá recuperarla.'
     },
     {
       quoted: msg
@@ -23646,16 +23614,16 @@ export async function handleBotInfo(
   }catch{}
 
   const text =
-`✧ *𝑵𝒐𝒎𝒃𝒓𝒆* »  ${realName}
-✧ *𝑵𝒐𝒎𝒃𝒓𝒆 𝑳𝒂𝒓𝒈𝒐*  »  ${mention}
-✧ *𝑴𝒐𝒏𝒆𝒅𝒂*  »  𐙚 ${coins.toLocaleString()} 𝒄𝒐𝒊𝒏𝒔
+`✧ *Nombre* »  ${realName}
+✧ *Nombre Largo*  »  ${mention}
+✧ *Moneda*  »  𐙚 ${coins.toLocaleString()} coins
 
-> *нσѕт*  »  \`${host}\`
-> *𝚌𝚘𝚗𝚎𝚡𝚒𝚘𝚗*  » \`${connection}\`
-> *ᴛɪᴘᴏ* »  \`${role}\`
+> *Ð½ÏƒÑ•Ñ‚*  »  \`${host}\`
+> *conexion*  » \`${connection}\`
+> *á´›Éªá´˜á´* »  \`${role}\`
 
-❁ *𝑫𝒖𝒆ñ𝒐*  »  \`Oculto por seguridad\`
-    *𝑪𝒂𝒏𝒂𝒍* ➠ \`https://whatsapp.com/channel/0029VbCvqoz6hENs6fDbor2q\``;
+❁ *Dueño*  »  \`Oculto por seguridad\`
+    *Canal* ➠ \`https://whatsapp.com/channel/0029VbCvqoz6hENs6fDbor2q\``;
   const bannerKey =
     botNumber ||
     normalizeNumber(botJid);
@@ -24030,9 +23998,7 @@ return sock.sendMessage(
     db.banners ??= {};
 
     const bannerPath =
-      path.join(
-        GACHA_PATH,
-        `banner_${botPhone}.${extension}`
+      path.join(BANNERS_DIR, `banner_${botPhone}.${extension}`
       );
 
     fs.writeFileSync(
@@ -24099,7 +24065,7 @@ export async function handleInfousuario(sock, msg, mentioned, quotedUser, groupI
   const u = db.users[target];
   const g = db.groups[groupId];
   const stats = g?.members?.[target] || {};
-  const txt = `╭【 Stats 】╮\n` +
+  const txt = `╭【 Stats ã€‘╮\n` +
     `│▪︎ Usuario: @${target.split('@')[0]}\n` +
     `│▪︎ Mensajes: \`${stats.messages || 0}\`\n` +
     `│▪︎ Msg/seg: \`${((stats.messages || 0) / Math.max(1, (Date.now() - (stats.firstMessage || Date.now())) / 1000)).toFixed(2)}\`\n` +
@@ -24136,7 +24102,7 @@ export async function handleGp(sock, msg, groupId) {
     "Bot";
 
   const text =
-`「✿」Grupo ◢ ${meta.subject}
+`ã€Œ✿」Grupo ◢ ${meta.subject}
 
 ◈ Usuarios » ${meta.participants.length}
 ✰ Registrados » ${Object.keys(db.users).length}
@@ -24378,14 +24344,14 @@ export async function handleCleanImg(
     const manualImages = Array.isArray(manualTagEntry.images) ? manualTagEntry.images : [];
     const validManualImages = manualImages.filter(image => {
       if (!image?.file) return false;
-      const filePath = path.join(process.cwd(), 'manual-tags', 'images', normalizeManualTag(tag), image.file);
+      const filePath = path.join(MEDIA_PATH, 'manual-tags', 'images', normalizeManualTag(tag), image.file);
       return fs.existsSync(filePath);
     });
     if (!validManualImages.length) {
-      return sock.sendMessage(jid, { text: `》*El tag "${tag}" existe, pero no tiene imágenes disponibles.*` }, { quoted: msg });
+      return sock.sendMessage(jid, { text: `ã€‹*El tag "${tag}" existe, pero no tiene imágenes disponibles.*` }, { quoted: msg });
     }
     const selectedManualImage = validManualImages[Math.floor(Math.random() * validManualImages.length)];
-    const manualImagePath = path.join(process.cwd(), 'manual-tags', 'images', normalizeManualTag(tag), selectedManualImage.file);
+    const manualImagePath = path.join(MEDIA_PATH, 'manual-tags', 'images', normalizeManualTag(tag), selectedManualImage.file);
     try {
       testImage = fs.readFileSync(manualImagePath);
     } catch (error) {
@@ -24398,7 +24364,7 @@ export async function handleCleanImg(
     if (!testImage) {
       const tags = await searchDanbooruTags(tag.split('(')[0]);
       const sugerencias = tags.slice(0,3).map((t,i)=> `${i+1}. \`${t.name}\``).join('\n');
-      return sock.sendMessage(jid, { text: `》*El tag no existe, puedes encontrarlo en las paginas oficiales*\n✿ *Pagina Gelbooru* \`https://gelbooru.com/\`\n✿ *Pagina Danbooru* \`https://danbooru.donmai.us/\`` }, { quoted: msg });
+      return sock.sendMessage(jid, { text: `ã€‹*El tag no existe, puedes encontrarlo en las paginas oficiales*\n✿ *Pagina Gelbooru* \`https://gelbooru.com/\`\n✿ *Pagina Danbooru* \`https://danbooru.donmai.us/\`` }, { quoted: msg });
     }
   }
 
@@ -24461,10 +24427,15 @@ export async function handleCleanImg(
 
   saveCharacters();
   if (isStaff) {
-    const profile = getStaffProfile(sender);
-    profile.status += 5000;
-    saveDB();
-  }
+  awardStaffStatus(staffContext, {
+    staffId: sender,
+    amount: 100,
+    action: 'create_character_complete',
+    actor: sender,
+    eventId: `${STAFF_REWARD_IDS.CREATE_CHARACTER_COMPLETE}:${character.id || character.key}`
+  });
+  saveDB();
+}
 
   const serieKey = anime.toLowerCase();
   let serie = seriesCache.get(serieKey);
@@ -25222,11 +25193,11 @@ export async function handleMisions(
         mission => {
           const missionStaff =
             String(mission.staff || "")
-              .replace(/\\D/g, "");
+              .replace(/\D/g, "");
 
           const senderId =
             String(sender || "")
-              .replace(/\\D/g, "");
+              .replace(/\D/g, "");
 
           return missionStaff === senderId;
         }
@@ -25280,7 +25251,13 @@ export async function handleMisions(
 
         if (!mission.rewardClaimed) {
           const profile = getStaffProfile(mission.staff);
-          profile.status += Number(mission.rewardStatus) || 0;
+          awardStaffStatus(staffContext, {
+       staffId: mission.staff,
+       amount: Number(mission.rewardStatus) || 0,
+       action: 'mission_complete',
+       actor: mission.staff,
+       eventId: `${STAFF_REWARD_IDS.MISSION_COMPLETE}:${mission.id}`
+     });
           mission.rewardClaimed = true;
         }
 
@@ -25345,7 +25322,7 @@ ${mission.progress}/${mission.amount}
 En progreso`
       )
       .join(
-        "\\n\\n"
+        "\n\n"
       );
 
   await sock.sendMessage(
@@ -25456,7 +25433,13 @@ ${mission.amount - mission.progress}`,
 
   if (!mission.rewardClaimed) {
     const profile = getStaffProfile(mission.staff);
-    profile.status += Number(mission.rewardStatus) || 0;
+    awardStaffStatus(staffContext, {
+       staffId: mission.staff,
+       amount: Number(mission.rewardStatus) || 0,
+       action: 'mission_complete',
+       actor: mission.staff,
+       eventId: `${STAFF_REWARD_IDS.MISSION_COMPLETE}:${mission.id}`
+     });
     mission.rewardClaimed = true;
   }
 
@@ -25494,7 +25477,7 @@ ${tiempo}
   const groupText =
 `☆ MISIÓN FINALIZADA
 
-♤ ${staffTag} cumpli¿ su misión.
+♤ ${staffTag} cumplió su misión.
 
 ♡ Objetivo »
 Crear ${mission.amount} personajes de ${mission.anime}
@@ -25685,7 +25668,7 @@ Lista:
 
     text +=
 `*${char.name}* = \`${Number(
-  char.coinsGen || 0
+  char.coinGen || 0
 ).toLocaleString()}/m\`\n`;
 
   }
@@ -25715,7 +25698,7 @@ export async function handleCoinsG(
   let totalPerHour = 0;
 
   let text =
-`◈ Fɴrmᴇo dᴇ Dιɴmɴᴛtᴇs (ρɴsιvo)\n\n`;
+`◈ FÉ´rmá´‡o dá´‡ DÎ¹É´mÉ´á´›tá´‡s (ÏÉ´sÎ¹vo)\n\n`;
 
   for (const char of harem) {
 
@@ -25763,12 +25746,12 @@ export async function handleCoinsG(
       Math.floor(effectivePerHour * hoursElapsed);
 
     text +=
-`\n◈ Bɴsᴇ » ${totalPerHour.toLocaleString()} 💎/hora\n` +
-`◈ Prᴇmιᴠm » x${premiumMultiplier}\n` +
-`◈ Mᴠʟtιρʟιᴘɴdor » x${userMultiplier}\n` +
-`◈ Tσtɴʟ ᴘfᴇᴘtιvo » ${effectivePerHour.toLocaleString()} 💎/hora\n\n` +
-`◈ Pᴇᴛdιᴇᴛtᴇ ρor rᴇᴘojᴇr » ${pending.toLocaleString()} 💎\n` +
-`> Sᴇ ɴᴘrᴇdιtɴ ɴᴠtomɴ́tιᴘɴmᴇᴛtᴇ ɴʟ usɴr ᴘuɴʟquιᴇr ᴘomɴᴛdo.`;
+`\n◈ BÉ´sá´‡ » ${totalPerHour.toLocaleString()} 💎/hora\n` +
+`◈ Prá´‡mÎ¹á´ m » x${premiumMultiplier}\n` +
+`◈ Má´ ÊŸtÎ¹ÏÊŸÎ¹á´˜É´dor » x${userMultiplier}\n` +
+`◈ TÏƒtÉ´ÊŸ á´˜fá´‡á´˜tÎ¹vo » ${effectivePerHour.toLocaleString()} 💎/hora\n\n` +
+`◈ Pá´‡á´›dÎ¹á´‡á´›tá´‡ Ïor rá´‡á´˜ojá´‡r » ${pending.toLocaleString()} 💎\n` +
+`> Sá´‡ É´á´˜rá´‡dÎ¹tÉ´ É´á´ tomÉ´ÌtÎ¹á´˜É´má´‡á´›tá´‡ É´ÊŸ usÉ´r á´˜uÉ´ÊŸquÎ¹á´‡r á´˜omÉ´á´›do.`;
   }
 
   await sock.sendMessage(
@@ -27181,8 +27164,8 @@ if (
               jid,
               {
                 text:
-                  '(˶˃ ᵕ ˂˶) ¡ Sᴠbιstᴇ dᴇ ᴛιvᴇʟ ' + oldLevel + ' ➣ ' + newLevel + ' tomɴ ᴠᴛɴ rᴇᴘomρᴇᴛsɴ !\n' +
-                  '5.000.000 Gᴇmɴs.'
+                  '(☆^ー^☆) ¡Subiste de nivel ' + oldLevel + ' ➣ ' + newLevel + ' ¡Felicitaciones!\n' +
+                  '5.000.000 Gá´‡mÉ´s.'
               },
               { quoted: msg }
             );
@@ -27752,12 +27735,12 @@ let texto = "";
 if(!categoria){
 
 texto =
-"(ᯫ᳐˶ꔷ֊ꔷᯫ᳐) ¡Hola! Soy " + botName + " ♡\n\n" +
+"(☆^ー^☆) ¡Hola! Soy " + botName + " ♡\n\n" +
 
-"     ㅤ ♛ 𝙱𝚢: 𝙼𝚊𝚟𝚒𝚜\n" +
+"     ♛ By: Mavis\n" +
 
-"╭────── ୨୧ ──────╮\n" +
-"┋ ☆ ¡Bienvenido a mi men¿!\n" +
+"╭─────────────────╮\n" +
+"┋ ☆ ¡Bienvenido a mi menú!\n" +
 "┋ ♧ Usa /menu categoria\n" +
 "╰───────────────╯\n\n" +
 
@@ -27789,7 +27772,7 @@ texto =
 else if(categoria === "gacha"){
 
 texto =
-`ദ്ദി˶˒ ᵕ ˂ )✧ 𝙼𝙴𝙽𝚄 𝙶𝙰𝙲𝙷𝙰
+`✧ MENU GACHA
 
 ☆ /rw
 ☆ /rwp
@@ -27807,7 +27790,7 @@ texto =
 else if(categoria === "coins"){
 
 texto =
-`ദ്ദി˶˒ ᵕ ˂ )✧ 𝙼𝙴𝙽𝚄 𝙲𝙾𝙸𝙽𝚂
+`✧ MENU COINS
 
 ☆ /baltop
 ☆ /baltopgp
@@ -27823,7 +27806,7 @@ texto =
 else if(categoria === "profile"){
 
 texto =
-`ദ്ദി˶˒ ᵕ ˂ )✧ 𝙼𝙴𝙽𝚄 𝙿𝚁𝙾𝙵𝙸𝙻𝙴
+`✧ MENU PROFILE
 
 ☆ /marry
 ☆ /divorce
@@ -27837,7 +27820,7 @@ texto =
 else if(categoria === "descargas"){
 
 texto =
-`ദ്ദി˶˒ ᵕ ˂ )✧ 𝙼𝙴𝙽𝚄 𝙳𝙴𝚂𝙲𝙰𝚁𝙶𝙰𝚂
+`✧ MENU DESCARGAS
 
 ☆ /mp4
 ☆ /tomp3
@@ -27851,7 +27834,7 @@ texto =
 else if(categoria === "reacciones"){
 
 texto =
-`ദ്ദി˶˒ ᵕ ˂ )✧ 𝚁𝙴𝙰𝙲𝙲𝙸𝙾𝙽𝙴𝚂
+`✧ REACCIONES
 
 ☆ /bite
 ☆ /cry
@@ -27867,7 +27850,7 @@ texto =
 else if(categoria === "admin"){
 
 texto =
-`ദ്ദി˶˒ ᵕ ˂ )✧ 𝙼𝙴𝙽𝚄 𝙰𝙳𝙼𝙸𝙽
+`✧ MENU ADMIN
 
 ☆ /del (responde al mensaje)
 
@@ -27879,7 +27862,7 @@ texto =
 else if(categoria === "bot"){
 
 texto =
-`ദ്ദി˶˒ ᵕ ˂ )✧ 𝙼𝙴𝙽𝚄 𝙱𝙾𝚃
+`✧ MENU BOT
 
 ☆ /setname
 ☆ /setbanner`;
@@ -28486,7 +28469,7 @@ if (!global.__waifuAbandonTimer) {
       };
 
       const __chile = (str) => {
-        const map = { 'a': 'α', 'e': 'ε', 'i': 'ι', 'o': 'σ', 'u': 'υ' };
+        const map = { 'a': 'Î±', 'e': 'Îµ', 'i': 'Î¹', 'o': 'Ïƒ', 'u': 'Ï…' };
         return String(str || '').split('').map(ch => map[ch] || ch).join('');
       };
 
@@ -30380,7 +30363,7 @@ async function handleMenuCategoria(sock, msg, args = []) {
     const cmdData = (typeof raw === "string") ? { category: "bot" } : (raw || {});
     return String(cmdData.category || "bot").trim().toLowerCase();
   }))));
-  const nombresCategoria = { gacha: "ɢᴀᴄʜᴀ", economia: "ᴇᴄᴏɴᴏᴍíᴀ", waifus: "ᴡᴀɪғᴜs", descargas: "ᴅᴇsᴄᴀʀɢᴀs", juegos: "ᴊᴜᴇɢᴏs", bot: "ʙᴏᴛ", stickers: "sᴛɪᴄᴋᴇʀs" };
+  const nombresCategoria = { gacha: "É¢á´€á´„Êœá´€", economia: "á´‡á´„á´É´á´á´íᴀ", waifus: "á´¡á´€ÉªÒ“á´œs", descargas: "á´…á´‡sá´„á´€Ê€É¢á´€s", juegos: "á´Šá´œá´‡É¢á´s", bot: "Ê™á´á´›", stickers: "sá´›Éªá´„á´‹á´‡Ê€s" };
   const comandosPorCategoria = {};
   for (const entry of filteredCommands) {
     const name = entry[0];
@@ -30407,11 +30390,11 @@ async function handleMenuCategoria(sock, msg, args = []) {
     texto = listaCategorias;
   } else if (categorias.indexOf(categoria) >= 0) {
     const comandos = comandosPorCategoria[categoria] || [];
-    const tipoBot = sock.__subBotPhone ? "sᴜʙ-ʙᴏᴛ" : "ᴘʀɪɴᴄɪᴘᴀʟ";
-    const encabezado = "✧₊˚⊹♡ (❐▽❐) ʜᴏʟᴀ ♡⊹˚₊✧\n\n" + "❀ *sᴏʏ* `" + botName + "` › `" + tipoBot + "`\n" + "❀ *ᴀǫᴜí ᴛɪᴇɴᴇs ʟᴀ ʟɪsᴛᴀ ᴅᴇ ᴄᴏᴍᴀɴᴅᴏs*\n\n" + "⁀➷ *ᴄʀᴇᴀᴛᴇᴅ ʙʏ ᴍᴀᴠɪs'sᴛᴜᴅʏ*\n" + "⁀➷ *ᴄʜᴀɴɴᴇʟ ›* `https://whatsapp.com/channel/0029VbCvqoz6hENs6fDbor2q`\n" + "⁀➷ *ᴘᴀɢᴇ ›* `" + getWebLink() + "`\n\n" + "♯ `❬ " + (nombresCategoria[categoria] || categoria.toLocaleUpperCase()) + "`\n" + "　⁀➷ `ᴄᴏᴍᴀɴᴅᴏs ᴅᴇ " + (nombresCategoria[categoria] || categoria).toLocaleLowerCase() + "`\n\n";
-    texto = encabezado + (comandos.length ? comandos.join("\n\n") : "> ɴᴏ ʜᴀʏ ᴄᴏᴍᴀɴᴅᴏs ᴅɪsᴘᴏɴɪʙʟᴇs ᴇɴ ᴇsᴛᴀ ᴄᴀᴛᴇɢᴏʀíᴀ.");
+    const tipoBot = sock.__subBotPhone ? "sá´œÊ™-Ê™á´á´›" : "á´˜Ê€ÉªÉ´á´„Éªá´˜á´€ÊŸ";
+    const encabezado = "✧₊˚⊹♡ (❐▽❐) Êœá´ÊŸá´€ ♡⊹˚₊✧\n\n" + "❀ *sá´Ê* `" + botName + "` › `" + tipoBot + "`\n" + "❀ *á´€Ç«á´œí á´›Éªá´‡É´á´‡s ÊŸá´€ ÊŸÉªsá´›á´€ á´…á´‡ á´„á´á´á´€É´á´…á´s*\n\n" + "⁀➷ *á´„Ê€á´‡á´€á´›á´‡á´… Ê™Ê á´á´€á´ Éªs'sá´›á´œá´…Ê*\n" + "⁀➷ *á´„Êœá´€É´É´á´‡ÊŸ ›* `https://whatsapp.com/channel/0029VbCvqoz6hENs6fDbor2q`\n" + "⁀➷ *á´˜á´€É¢á´‡ ›* `" + getWebLink() + "`\n\n" + "♯ `❬ " + (nombresCategoria[categoria] || categoria.toLocaleUpperCase()) + "`\n" + "ã€€⁀➷ `á´„á´á´á´€É´á´…á´s á´…á´‡ " + (nombresCategoria[categoria] || categoria).toLocaleLowerCase() + "`\n\n";
+    texto = encabezado + (comandos.length ? comandos.join("\n\n") : "> É´á´ Êœá´€Ê á´„á´á´á´€É´á´…á´s á´…Éªsá´˜á´É´ÉªÊ™ÊŸá´‡s á´‡É´ á´‡sá´›á´€ á´„á´€á´›á´‡É¢á´Ê€íᴀ.");
   } else {
-    texto = "✧ ｡ﾟ➢┈୨ ♡ ୧┈➢ﾟ｡ ✧\n" + "✿ ᴇʟɪɢᴇ ᴇʟ ᴍᴇɴᴜ ǫᴜᴇ ᴅᴇsᴇᴀs ᴠᴇʀ\n\n" + listaCategorias;
+    texto = "✧ ｡ﾟ➢┈୨ ♡ à­§┈➢ﾟ｡ ✧\n" + "✿ Elige el menú que deseas ver\n\n" + listaCategorias;
   }
   const botKey = String(sock.__subBotPhone || sock.user?.id || "").split(":")[0].split("@")[0].replace(/\D/g, "");
   const banner = db.banners && db.banners[botKey];
@@ -31906,11 +31889,11 @@ async function mioProcessSeries(sock, st, pick) {
   try {
     await sock.sendMessage(st.logJid, {
       text:
-        'ყɴ vᴇo, ʟɴ sᴇrιᴇ `' +
+        'áƒ§É´ vá´‡o, ÊŸÉ´ sá´‡rÎ¹á´‡ `' +
         pick.name +
-        '` tιᴇᴛᴇ `' +
+        '` tÎ¹á´‡á´›á´‡ `' +
         chars.length +
-        '` ρᴇrsoᴛɴjᴇs, ʟo hɴrᴇ.'
+        '` Ïá´‡rsoá´›É´já´‡s, ÊŸo hÉ´rá´‡.'
     });
   } catch (e) {}
 
@@ -31997,9 +31980,9 @@ async function mioProcessSeries(sock, st, pick) {
       try {
         await sock.sendMessage(st.logJid, {
           text:
-            'ρᴇrfᴇᴘto, ᴘrᴇᴇ ᴇʟ ρᴇrsoᴛɴjᴇ `' +
+            'Ïá´‡rfá´‡á´˜to, á´˜rá´‡á´‡ á´‡ÊŸ Ïá´‡rsoá´›É´já´‡ `' +
             pj.name +
-            '` ᴘorrᴇᴘtɴmᴇᴛᴛᴇ ᴘoᴛ tɴg.'
+            '` á´˜orrá´‡á´˜tÉ´má´‡á´›á´›á´‡ á´˜oá´› tÉ´g.'
         });
       } catch (e) {}
     }
@@ -32011,7 +31994,7 @@ async function mioProcessSeries(sock, st, pick) {
       try {
         await sock.sendMessage(st.logJid, {
           text:
-            'ρɴsɴrᴇ ɴʟ sιgᴠιᴇᴛtᴇ ρᴇrsoᴛɴjᴇ `' +
+            'ÏÉ´sÉ´rá´‡ É´ÊŸ sÎ¹gá´ Î¹á´‡á´›tá´‡ Ïá´‡rsoá´›É´já´‡ `' +
             siguiente.name +
             '`.'
         });
@@ -32684,6 +32667,7 @@ async function __tagsListRun(sock, msg, jid, sender, mode, pageArg) {
   if (!__tagsCanUse(sender)) return; // ignorar silenciosamente
 
   const isGelbooru = mode === 'gelbooru';
+  const isDanbooru = mode === 'danbooru';
   const label = isGelbooru ? 'Gelbooru' : 'Danbooru';
   const cmdName = isGelbooru ? 'tagsg' : 'tagsd';
 
@@ -33485,13 +33469,13 @@ async function mioRun(sock) {
 
     if (Array.isArray(report) && report.length) {
       const serieNames = report.map(r => '`' + r.serie + '`').join(' > ');
-      let texto = 'tᴇrmιᴛᴇ ʟɴ sᴇrιᴇs ' + serieNames + ' ᴘorrᴇᴘtɴmᴇᴛtᴇ.\nRᴇsᴠʟtɴdos:\n\n';
+      let texto = 'tá´‡rmÎ¹á´›á´‡ ÊŸÉ´ sá´‡rÎ¹á´‡s ' + serieNames + ' á´˜orrá´‡á´˜tÉ´má´‡á´›tá´‡.\nRá´‡sá´ ÊŸtÉ´dos:\n\n';
 
       for (const r of report) {
-        texto += '`' + r.serie + '` ρjs ᴘrᴇɴdos » `' + r.creados + '` fɴʟʟos `' + r.fallos + '`\n';
+        texto += '`' + r.serie + '` Ïjs á´˜rá´‡É´dos » `' + r.creados + '` fÉ´ÊŸÊŸos `' + r.fallos + '`\n';
       }
 
-      texto += '\n> ρᴠᴇdᴇs vᴇr ʟos fɴʟʟos ᴘoᴛ /ᴇrror. `ɴᴠᴛ ᴛo dιsρoᴛιbʟᴇ`.';
+      texto += '\n> Ïá´ á´‡dá´‡s vá´‡r ÊŸos fÉ´ÊŸÊŸos á´˜oá´› /á´‡rror. `É´á´ á´› á´›o dÎ¹sÏoá´›Î¹bÊŸá´‡`.';
 
       try {
         await sock.sendMessage(st.gid, {
@@ -36372,7 +36356,7 @@ async function handlePeso(sock, msg, jid) {
     '◈ Total » `' + fmt(total.size) + '`',
     '◈ Archivos » `' + total.count.toLocaleString('en-US') + '`',
     '',
-    '「 TOP 10 CARPETAS 」'
+    'ã€Œ TOP 10 CARPETAS ã€'
   ];
 
   for (const f of topFolders) {
@@ -36384,7 +36368,7 @@ async function handlePeso(sock, msg, jid) {
   }
 
   if (rootFiles.length) {
-    lines.push('', '「 ARCHIVOS RAÍZ > 1 MB 」');
+    lines.push('', 'ã€Œ ARCHIVOS RAÍZ > 1 MB ã€');
     for (const f of rootFiles.slice(0, 5)) {
       lines.push('➢ `' + f.name + '` » `' + fmt(f.size) + '`');
     }
@@ -36398,9 +36382,7 @@ async function handlePeso(sock, msg, jid) {
 // ============================================================
 // MANHWA_SYSTEM_V1
 // ============================================================
-const MANHWA_DIR = path.join(process.cwd(), 'manhwa');
 const MANHWA_DATA_FILE = path.join(MANHWA_DIR, 'data.json');
-const MANHWA_IMAGES_DIR = path.join(MANHWA_DIR, 'images');
 const MANHWA_MAX_ALBUM = 30;
 const MANHWA_MAX_CAP_IMAGES = 500;
 const MANHWA_MAX_CAPITULOS = 500;
@@ -37039,29 +37021,7 @@ function __setSecondaryRank(sender, rank) {
   return true;
 }
 
-function __isCommandAllowedForRank(sender, command) {
-  // ROLE_FILTER_DEFENSIVE_V29
-  if (isMainOwnerId(sender)) return true;
-  if (!isSecondaryOwnerId(sender)) return true;
 
-  const rank = __getSecondaryRank(sender);
-  const rankCfg = RANGOS_SECUNDARIOS[rank];
-
-  if (!rankCfg) return true;
-
-  const cmd = String(command || '').toLowerCase().trim();
-  if (!cmd) return true;
-
-  if (rankCfg.forbidden && typeof rankCfg.forbidden.has === 'function') {
-    return !rankCfg.forbidden.has(cmd);
-  }
-
-  if (rankCfg.allowed && typeof rankCfg.allowed.has === 'function') {
-    return rankCfg.allowed.has(cmd);
-  }
-
-  return true;
-}
 
 
 // Wrapper para handleSlut - usa el módulo externo
@@ -37217,20 +37177,20 @@ export async function handleStatus(sock, msg) {
     const __stFmt = (n) => Number(n || 0).toString().replace(/\B(?=(\d{3})+(?!\d))/g, '.');
     
     const text =
-      'ꕥ Usuarios registrados `' + __stFmt(totalUsers) + '`\n' +
-      'ꕥ Comandos ejecutados `' + __stFmt(totalCommands) + '`\n' +
-      'ꕥ Grupos registrados `' + __stFmt(totalGroups) + '`\n' +
+      'ê•¥ Usuarios registrados `' + __stFmt(totalUsers) + '`\n' +
+      'ê•¥ Comandos ejecutados `' + __stFmt(totalCommands) + '`\n' +
+      'ê•¥ Grupos registrados `' + __stFmt(totalGroups) + '`\n' +
       '\n' +
       '≪ ◦ ❖ ◦ ≫ Gacha ≪ ◦ ❖ ◦ ≫\n' +
       '\n' +
-      'ꕥ Personajes reclamados `' + __stFmt(totalUniqueClaimed) + '`\n' +
-      'ꕥ Tags de Danbooru `' + __stFmt(totalDanTags) + '`\n' +
-      'ꕥ Tags de Gelbooru `' + __stFmt(totalGelTags) + '`\n' +
-      'ꕥ Imagenes locales `' + __stFmt(totalImages) + '`\n' +
-      'ꕥ Series Totales `' + __stFmt(totalSeries) + '`\n' +
-      'ꕥ Valor total `' + __stFmt(totalValue) + '`\n' +
-      'ꕥ Giros totales `' + __stFmt(totalVotes) + '`\n' +
-      'ꕥ Rwp Utilizados `' + __stFmt(totalRwp) + '`\n' +
+      'ê•¥ Personajes reclamados `' + __stFmt(totalUniqueClaimed) + '`\n' +
+      'ê•¥ Tags de Danbooru `' + __stFmt(totalDanTags) + '`\n' +
+      'ê•¥ Tags de Gelbooru `' + __stFmt(totalGelTags) + '`\n' +
+      'ê•¥ Imagenes locales `' + __stFmt(totalImages) + '`\n' +
+      'ê•¥ Series Totales `' + __stFmt(totalSeries) + '`\n' +
+      'ê•¥ Valor total `' + __stFmt(totalValue) + '`\n' +
+      'ê•¥ Giros totales `' + __stFmt(totalVotes) + '`\n' +
+      'ê•¥ Rwp Utilizados `' + __stFmt(totalRwp) + '`\n' +
       '\n' +
       '✿ Más raro `' + (rarestChar ? rarestChar.name : 'N/A') + '`\n' +
       '✿ Más votado `' + (mostVotedChar ? mostVotedChar.name : 'N/A') + '`\n' +
@@ -37371,7 +37331,7 @@ export async function handleTomp3(sock, msg, query) {
         throw new Error('El video llegó vacío.');
       }
       
-      const tempDir = path.join(process.cwd(), 'temp-tomp3');
+      const tempDir = TEMP_VIDEO_PATH;
       fs.mkdirSync(tempDir, { recursive: true });
       const inputPath = path.join(tempDir, `input_${Date.now()}.mp4`);
       const outputPath = path.join(tempDir, `output_${Date.now()}.mp3`);
@@ -37640,7 +37600,7 @@ export async function handleSaudio(sock, msg, jid, args = []) {
     return sock.sendMessage(jid, { text: '❌ El video original es muy pesado (supera los 40 MB).' }, { quoted: msg });
   }
 
-  const tempDir = path.join(process.cwd(), 'temp');
+  const tempDir = TEMP_VIDEO_PATH;
   fs.mkdirSync(tempDir, { recursive: true });
   const fileId = `${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
   const inputPath = path.join(tempDir, `saudio_in_${fileId}.mp4`);
@@ -38062,7 +38022,7 @@ async function handleImgToken(sock, msg, sender, args) {
     }
 
     // Crear carpeta si no existe
-    const tokenDir = path.join(process.cwd(), 'images', 'token');
+    const tokenDir = TOKEN_IMAGES_DIR;
     fs.mkdirSync(tokenDir, { recursive: true });
 
     // Borrar imagen anterior si existe
@@ -38826,7 +38786,7 @@ export async function handleCommand(commandContext) {
     isCmd &&
     isStaffOwner &&
     !isMainOwner &&
-    !__isCommandAllowedForRank(sender, command)
+    !__isCommandAllowedForRank(sender, command, args?.[0])
   ) {
     // Ignorar silenciosamente.
     return;
@@ -39770,7 +39730,7 @@ function getInfotagsTarget(
         OWNER_CONTACT_NUMBER,
       };
 
-      const __handled = await __runModularCommand(__ctx, {
+      const __handled = await __runModularCommand({ ...__ctx, isMainOwnerId, isSecondaryOwnerId }, {
         sock,
         msg,
         jid,
@@ -40261,7 +40221,7 @@ if (isCmd && command === 'clearcacheaudio') {
     await sock.sendMessage(jid, { text: 'Solo el owner principal puede usar este comando.' }, { quoted: msg });
     return;
   }
-  const cacheDir = path.join(process.cwd(), 'cache', 'audio');
+  const cacheDir = AUDIO_CACHE_PATH;
   if (!fs.existsSync(cacheDir)) {
     await sock.sendMessage(jid, { text: 'La carpeta cache/audio no existe.' }, { quoted: msg });
     return;
@@ -40609,9 +40569,15 @@ function drawKpopPack(groupFilter = null) {
 
 switch (command) {
 
+
  
 
   case 'mio': {
+      const __mioSub = String(args[0] || '').toLowerCase();
+      if (__mioSub === 'haimiya' && !canUseStaffCommand(staffContext, sender, 'mio haimiya')) {
+        await sock.sendMessage(jid, { text: '❌ Solo un STAFF de rango Administrador o superior puede usar /mio haimiya.' }, { quoted: msg });
+        break;
+      }
 
     if (!isOwner) {
       break;
@@ -40885,17 +40851,17 @@ switch (command) {
         ? '`' + requestedSeries[0] + '`'
         : requestedSeries.map(series => '`' + series + '`').join(' - ');
       const verb = requestedSeries.length === 1
-        ? 'hɴrᴇ ʟɴ sᴇrιᴇ '
-        : 'hɴrᴇ ʟɴs sᴇrιᴇs ';
+        ? 'hÉ´rá´‡ ÊŸÉ´ sá´‡rÎ¹á´‡ '
+        : 'hÉ´rá´‡ ÊŸÉ´s sá´‡rÎ¹á´‡s ';
 
       await sock.sendMessage(
         jid,
         {
           text:
-            'ᴇᴛtᴇᴛdιdo, ' +
+            'á´‡á´›tá´‡á´›dÎ¹do, ' +
             verb +
             names +
-            ' vᴇrιfιᴘɴrᴇ sᴠs ρᴇrsoᴛɴjᴇs.'
+            ' vá´‡rÎ¹fÎ¹á´˜É´rá´‡ sá´ s Ïá´‡rsoá´›É´já´‡s.'
         },
         { quoted: msg }
       );
@@ -40937,7 +40903,7 @@ switch (command) {
       break;
     }
 
-    let text = '╭─【 PENDIENTES 】─◆\nTotal: ' + pendingCharacters.length + '\n\n';
+    let text = '╭─【 PENDIENTES ã€‘─◆\nTotal: ' + pendingCharacters.length + '\n\n';
     for (const character of pendingCharacters) {
       const line = '» ' + character.name + ' (' + (character.anime || 'Sin serie') + ')\n';
       if ((text + line).length > 3000) {
@@ -41000,7 +40966,7 @@ switch (command) {
     // Ordenar por ID ascendente para que sea fácil de revisar
     sinImagen.sort((a, b) => (Number(a.id) || 0) - (Number(b.id) || 0));
 
-    let text = '╭─【 MGS · SIN IMAGEN 】─◆\n';
+    let text = '╭─【 MGS · SIN IMAGEN ã€‘─◆\n';
     text += 'Total: ' + sinImagen.length + '\n\n';
 
     for (const c of sinImagen) {
@@ -41070,7 +41036,7 @@ switch (command) {
     }
 
     let text =
-      '╭─【 PENDIENTES DE IMAGEN 】─◆\nTotal: ' +
+      '╭─【 PENDIENTES DE IMAGEN ã€‘─◆\nTotal: ' +
       missingImages.length +
       '\n\n';
 
@@ -41377,7 +41343,7 @@ case 'adds': {
     jid,
     {
       text:
-        `╭─【 ADD 】
+        `╭─【 ADD ã€‘
 │ ♢ ${serieAddS.name}
 │ ├ ID: ${serieAddS.id}
 │ └ Personajes: 0
@@ -44071,7 +44037,7 @@ break;
         const originalGroupName = allGroupCards[0].group;
 
         // 6. Armar el texto con el diseño exacto
-        let text = `*ೀ ${originalGroupName} ೀ*\n`;
+        let text = `*à³€ ${originalGroupName} à³€*\n`;
         for (const card of collectedCards) {
           const signIcon = card.isSigned ? ' ✒️' : '';
           text += `> ╰┈➤ \`${card.name}\` \`${card.rarity}\` \`${formatKps(card.price)} KPS\`${signIcon}\n`;
@@ -44496,65 +44462,65 @@ case 'pinfo': {
 
   const titulo =
     String.fromCodePoint(
-      0x1D474, // 𝑴
-      0x1D468, // 𝑨
-      0x1D47D, // 𝑽
-      0x1D470, // 𝑰
-      0x1D47A  // 𝑺
+      0x1D474, // M
+      0x1D468, // A
+      0x1D47D, // V
+      0x1D470, // I
+      0x1D47A  // S
     ) +
     '`' +
     String.fromCodePoint(
-      0x1D47A, // 𝑺
-      0x1D47B, // 𝑻
-      0x1D47C, // 𝑼
-      0x1D46B, // 𝑫
-      0x1D480  // 𝒀
+      0x1D47A, // S
+      0x1D47B, // T
+      0x1D47C, // U
+      0x1D46B, // D
+      0x1D480  // Y
     );
 
   const ms =
     String.fromCodePoint(
-      0x1D696, // 𝚖
-      0x1D69C  // 𝚜
+      0x1D696, // m
+      0x1D69C  // s
     );
 
   const estadoLabel =
     String.fromCodePoint(
-      0x1D404, // 𝐄
-      0x1D42C, // 𝐬
-      0x1D42D, // 𝐭
-      0x1D41A, // 𝐚
-      0x1D41D, // 𝐝
-      0x1D428  // 𝐨
+      0x1D404, // E
+      0x1D42C, // s
+      0x1D42D, // t
+      0x1D41A, // a
+      0x1D41D, // d
+      0x1D428  // o
     );
 
   const rapido =
     String.fromCodePoint(
-      0x1D479, // 𝑹
-      0x1D482, // 𝒂
-      0x1D491, // 𝒑
-      0x1D48A, // 𝒊
-      0x1D485, // 𝒅
-      0x1D490  // 𝒐
+      0x1D479, // R
+      0x1D482, // a
+      0x1D491, // p
+      0x1D48A, // i
+      0x1D485, // d
+      0x1D490  // o
     );
 
   const estable =
     String.fromCodePoint(
-      0x1D46C, // 𝑬
-      0x1D494, // 𝒔
-      0x1D495, // 𝒕
-      0x1D482, // 𝒂
-      0x1D483, // 𝒃
-      0x1D48D, // 𝒍
-      0x1D486  // 𝒆
+      0x1D46C, // E
+      0x1D494, // s
+      0x1D495, // t
+      0x1D482, // a
+      0x1D483, // b
+      0x1D48D, // l
+      0x1D486  // e
     );
 
   const lento =
     String.fromCodePoint(
-      0x1D473, // 𝑳
-      0x1D486, // 𝒆
-      0x1D48F, // 𝒏
-      0x1D495, // 𝒕
-      0x1D490  // 𝒐
+      0x1D473, // L
+      0x1D486, // e
+      0x1D48F, // n
+      0x1D495, // t
+      0x1D490  // o
     );
 
   // ----------------------------------------------------------
@@ -44693,15 +44659,15 @@ case 'pinfo': {
       msg.key.remoteJid,
       {
         text:
-`> 𝑴𝑨𝑽𝑰𝑺\`𝑺𝑻𝑼𝑫𝒀
+`> MAVIS\`STUDY
 
-*Actual:* \`➢ 𝚖𝚜\`
-*Promedio:* \`➢ 𝚖𝚜\`
+*Actual:* \`➢ ms\`
+*Promedio:* \`➢ ms\`
 *Mínimo:* \` \`
-*Máximo:* \`➢ 𝚖𝚜\`
-*Jitter:* \`➢ 𝚖𝚜\`
+*Máximo:* \`➢ ms\`
+*Jitter:* \`➢ ms\`
 
-𝐄𝐬𝐭𝐚𝐝𝐨: \`Sin datos\``
+Estado: \`Sin datos\``
       },
       { quoted: msg }
     );
@@ -44754,28 +44720,28 @@ case 'pinfo': {
   let estado;
 
   if (actual >= 100 && actual < 200) {
-    estado = '𝚁𝚊𝚙𝚒𝚍𝚘';
+    estado = 'Rapido';
   } else if (actual >= 200 && actual < 450) {
-    estado = '𝑬𝒔𝒕𝒂𝒃𝒍𝒆';
+    estado = 'Estable';
   } else if (actual >= 450) {
-    estado = '𝐋𝐞𝐧𝐭𝐨';
+    estado = 'Lento';
   } else {
-    estado = '𝚁𝚊𝚙𝚒𝚍𝚘';
+    estado = 'Rapido';
   }
 
   await sock.sendMessage(
     msg.key.remoteJid,
     {
       text:
-`> 𝑴𝑨𝑽𝑰𝑺\`𝑺𝑻𝑼𝑫𝒀
+`> MAVIS\`STUDY
 
-*Actual:* \`${actual} 𝚖𝚜\`
-*Promedio:* \`${promedio} 𝚖𝚜\`
+*Actual:* \`${actual} ms\`
+*Promedio:* \`${promedio} ms\`
 *Mínimo:* \`${minimo} \`
-*Máximo:* \`${maximo} 𝚖𝚜\`
-*Jitter:* \`${jitter} 𝚖𝚜\`
+*Máximo:* \`${maximo} ms\`
+*Jitter:* \`${jitter} ms\`
 
-𝐄𝐬𝐭𝐚𝐝𝐨: \`${estado}\``
+Estado: \`${estado}\``
     },
     { quoted: msg }
   );
@@ -44798,15 +44764,15 @@ case 'pinfo': {
       msg.key.remoteJid,
       {
         text:
-`> 𝑴𝑨𝑽𝑰𝑺\`𝑺𝑻𝑼𝑫𝒀
+`> MAVIS\`STUDY
 
-*Actual:* \`➢ 𝚖𝚜\`
-*Promedio:* \`➢ 𝚖𝚜\`
+*Actual:* \`➢ ms\`
+*Promedio:* \`➢ ms\`
 *Mínimo:* \` \`
-*Máximo:* \`➢ 𝚖𝚜\`
-*Jitter:* \`➢ 𝚖𝚜\`
+*Máximo:* \`➢ ms\`
+*Jitter:* \`➢ ms\`
 
-𝐄𝐬𝐭𝐚𝐝𝐨: \`Sin datos\``
+Estado: \`Sin datos\``
       },
       { quoted: msg }
     );
@@ -44864,31 +44830,31 @@ case 'pinfo': {
 
   if (actual >= 100 && actual < 200) {
 
-    estado = '𝚁𝚊𝚙𝚒𝚍𝚘';
+    estado = 'Rapido';
 
   } else if (actual >= 200 && actual < 450) {
 
-    estado = '𝑬𝒔𝒕𝒂𝒃𝒍𝒆';
+    estado = 'Estable';
 
   } else if (actual >= 450) {
 
-    estado = '𝐋𝐞𝐧𝐭𝐨';
+    estado = 'Lento';
 
   } else {
 
-    estado = '𝚁𝚊𝚙𝚒𝚍𝚘';
+    estado = 'Rapido';
   }
 
   const textoPInfo =
-`> 𝑴𝑨𝑽𝑰𝑺\`𝑺𝑻𝑼𝑫𝒀
+`> MAVIS\`STUDY
 
-*Actual:* \`${actual} 𝚖𝚜\`
-*Promedio:* \`${promedio} 𝚖𝚜\`
+*Actual:* \`${actual} ms\`
+*Promedio:* \`${promedio} ms\`
 *Mínimo:* \`${minimo} \`
-*Máximo:* \`${maximo} 𝚖𝚜\`
-*Jitter:* \`${jitter} 𝚖𝚜\`
+*Máximo:* \`${maximo} ms\`
+*Jitter:* \`${jitter} ms\`
 
-𝐄𝐬𝐭𝐚𝐝𝐨: \`${estado}\``;
+Estado: \`${estado}\``;
 
   await sock.sendMessage(
     msg.key.remoteJid,
@@ -45017,6 +44983,10 @@ case 'azzdeltext':
         break;
       }
       case 'addimg': {
+      if (!canUseStaffCommand(staffContext, sender, 'addimg')) {
+        await sock.sendMessage(jid, { text: '❌ Solo un STAFF de rango Colaborador o superior puede usar /addimg.' }, { quoted: msg });
+        break;
+      }
         await handleAddImg(sock, msg, args, jid, sender, isOwner, isMainOwner, isStaffOwner);
         break;
       }
@@ -45108,6 +45078,10 @@ Motivo: ${reason}`,
         break;
       }
       case 'newgif': {
+      if (!canUseStaffCommand(staffContext, sender, 'newgif')) {
+        await sock.sendMessage(jid, { text: '❌ Solo un STAFF de rango Especialista o superior puede crear categorías.' }, { quoted: msg });
+        break;
+      }
   if (!__reactionAllowed(sender)) break;
   const cat = String(args[0] || '').toLowerCase().trim();
   if (!cat) return sock.sendMessage(jid, { text: 'Uso: /newgif <accion>' }, { quoted: msg });
@@ -45120,6 +45094,10 @@ Motivo: ${reason}`,
   return sock.sendMessage(jid, { text: 'Categoria ' + cat + ' creada.' }, { quoted: msg });
 }
 case 'delgif': {
+      if (!canUseStaffCommand(staffContext, sender, 'delgif')) {
+        await sock.sendMessage(jid, { text: '❌ Solo un STAFF de rango Especialista o superior puede eliminar categorías.' }, { quoted: msg });
+        break;
+      }
   if (!__reactionAllowed(sender)) break;
   const cat = String(args[0] || '').toLowerCase().trim();
   if (!cat) return sock.sendMessage(jid, { text: 'Uso: /delgif <accion>' }, { quoted: msg });
@@ -45270,7 +45248,7 @@ case 'listgif': {
     jid,
     {
       text:
-        `╭─【 BAN GLOBAL 】─◆\n` +
+        `╭─【 BAN GLOBAL ã€‘─◆\n` +
         `➢ Usuario:\n@${targetUser.split('@')[0]}\n` +
         `🗑️ Nivel eliminado.\n` +
         `🗑️ Monedas eliminadas.\n` +
@@ -45349,7 +45327,7 @@ o
 if (found.length > 1) {
 
   let text =
-`╭─【 COINCIDENCIAS 】─◆
+`╭─【 COINCIDENCIAS ã€‘─◆
 
 Se encontraron ${found.length} usuarios:
 
@@ -45399,7 +45377,7 @@ const [userId,userData] = found[0];
 
 await sock.sendMessage(jid,{
     text:
-`╭─【 USER INFO 】─◆
+`╭─【 USER INFO ã€‘─◆
 
  Nombre:
 ${userData.name || 'Desconocido'}
@@ -45589,7 +45567,7 @@ break;
       jid,
       {
         text:
-`╭─【 CLEANIMG 】─◆
+`╭─【 CLEANIMG ã€‘─◆
 │ Crea un personaje nuevo
 │ (La rareza y chance se calculan automáticamente del valor)
 ╰────────◆
@@ -45635,7 +45613,7 @@ if (data.length < 6) {
     jid,
     {
       text:
-`╭─【 CLEANIMGV 】─◆
+`╭─【 CLEANIMGV ã€‘─◆
 │ Crear vehículo
 ╰────────◆
 
@@ -45808,7 +45786,7 @@ break;
   if (data.length < 2) {
     return sock.sendMessage(jid,{
       text:
-`╭─【 AGGIMGPJ 】─◆
+`╭─【 AGGIMGPJ ã€‘─◆
 
 Uso:
 /aggimgpj Nombre | Anime
@@ -45999,7 +45977,7 @@ Responde a la imagen o al álbum con:
 
   await sock.sendMessage(jid,{
     text:
-`╭─【 ¿LBUM ACTUALIZADO 】─◆
+`╭─【 ¿LBUM ACTUALIZADO ã€‘─◆
 
 ➢ ${personaje.name}
 📺 ${personaje.anime}
@@ -47787,25 +47765,14 @@ async function handleGithubLink(sock, msg, jid, sender) {
       case 'peso':
       case 'weight': await handlePeso(sock, msg, jid); break;
       case 'lid': await handleLid(sock, msg, args); break;
-      case 'addstatus': await handleAddStatus(
-          sock,
-          msg,
-          args,
-          mentioned,
-          quotedJid,
-          sender
-        );
-        break;
-      case 'delstatus':
-        await handleDelStatus(
-          sock,
-          msg,
-          args,
-          mentioned,
-          quotedJid,
-          sender
-        );
-        break;
+      case 'addstatus': {
+   await sock.sendMessage(jid, { text: '❌ /addstatus está desactivado. El STATUS se gana automáticamente mediante acciones STAFF verificables.' }, { quoted: msg });
+   break;
+ }
+      case 'delstatus': {
+   await sock.sendMessage(jid, { text: '❌ /delstatus está desactivado.' }, { quoted: msg });
+   break;
+ }
       case 'bots': await handleBots(sock, msg); break;
       case 'code':
   await handleCode(sock, msg, sender, args, "code");
@@ -47814,6 +47781,10 @@ async function handleGithubLink(sock, msg, jid, sender) {
   await handleCode(sock, msg, sender, args, "qr");
   break;
       case 'delpj': {
+      if (!canUseStaffCommand(staffContext, sender, 'delpj')) {
+        await sock.sendMessage(jid, { text: '❌ Solo un STAFF de rango Especialista o superior puede usar /delpj.' }, { quoted: msg });
+        break;
+      }
 
 if (!isOwner) {
   return sock.sendMessage(jid,{
@@ -47916,6 +47887,10 @@ ${(db.staffCommands || []).join('\n') || 'Ninguno'}`
   break;
 }
       case 'staffprefix': {
+      if (!canUseStaffCommand(staffContext, sender, 'staffprefix')) {
+        await sock.sendMessage(jid, { text: '❌ Solo un STAFF de rango Administrador o superior puede usar /staffprefix.' }, { quoted: msg });
+        break;
+      }
 
   if (!isMainOwner) return;
 
@@ -48109,7 +48084,7 @@ case 'francy': {
   const currentStyle = Number(user.fancyStyle) || 0;
   const currentName = getFancyStyleName(currentStyle);
   const texto =
-    '꒰ঌ(˶ˆᗜˆ˵)໒꒱ ¡ Selecciona Tu diseño fancy !\n\n' +
+    '☆ ¡ Selecciona Tu diseño fancy !\n\n' +
     '➙ `Fancy ES (Limbu)` *｢1｣*\n' +
     '➙ `Fancy Profile` *｢2｣*\n' +
     '➙ `Fancy Griego` *｢3｣*\n' +
@@ -48733,16 +48708,29 @@ await handleTopCoinsChar(
 break;
 
       case 'stainfo':
-      case 'staffinfo':
-
-        await handleStaffInfo(
-          sock,
-          msg,
-          args,
-          sender
-        );
-
-      break;
+   case 'staffinfo': {
+     const __who = mentioned?.[0] || msg.message?.extendedTextMessage?.contextInfo?.participant || sender;
+     const profile = getStaffProfileV2(staffContext, __who);
+     const rank = getStaffRankV2(staffContext, __who);
+     const progress = getStaffRankProgress(staffContext, __who);
+     const name = db.users?.[__who]?.name || String(__who).split('@')[0];
+     let txt = '♤ STAFF INFO\n\n';
+     txt += '♡ Staff » ' + name + '\n';
+     txt += '♛ Rango » ' + (rank?.name || 'Sin rango') + '\n';
+     txt += '➢ STATUS » ' + Number(profile?.status || 0).toLocaleString() + '\n';
+     if (progress && progress.next) {
+       txt += '✧ Próximo rango » ' + progress.next.name + '\n';
+       txt += '✧ STATUS necesario » ' + Number(progress.next.min).toLocaleString() + '\n';
+       txt += '✧ Falta » ' + Number(progress.remaining || 0).toLocaleString() + ' STATUS\n';
+       if (progress.next.minDays) {
+         const daysIn = Math.max(0, Math.ceil(((profile?.firstSeenAt || Date.now()) + progress.next.minDays * 86400000 - Date.now()) / 86400000));
+         txt += '✧ Antigüedad restante » ' + daysIn + ' días\n';
+       }
+     }
+     txt += '♤ Series completadas » ' + (profile?.completedSeries?.length || 0) + '\n';
+     await sock.sendMessage(jid, { text: txt }, { quoted: msg });
+     break;
+   }
 
       case 'seriec':
 
@@ -48775,7 +48763,7 @@ saveDB();
 
 await sock.sendMessage(jid,{
 text:
-'「✐」Se ha eliminado tu cumpleaños correctamente.'
+'ã€Œ✐」Se ha eliminado tu cumpleaños correctamente.'
 },{quoted:msg});
 
 break;
@@ -48838,7 +48826,7 @@ await sendAnimatedEdit(
   sock,
   jid,
   msg,
-  '「✐」Se ha establecido tu cumpleaños en *' + dateLabel + '*'
+  'ã€Œ✐」Se ha establecido tu cumpleaños en *' + dateLabel + '*'
 );
 
 break;
@@ -48876,7 +48864,7 @@ if (!valid.includes(gender)) {
 
 return sock.sendMessage(jid,{
 text:
-`《✧》Debes ingresar un género valido.
+`ã€Š✧》Debes ingresar un género valido.
 
 > Ejemplo » *#setgenre hombre*`
 },{quoted:msg});
@@ -48912,7 +48900,7 @@ if (!target) {
 
 return sock.sendMessage(jid,{
 text:
-'《✧》Debes mencionar o responder a un usuario.'
+'ã€Š✧》Debes mencionar o responder a un usuario.'
 },{ quoted: msg });
 
 }
@@ -48954,7 +48942,7 @@ jid,
 {
 text:
 `✩.･:｡≻───── ⋆♡⋆ ─────.➢:｡✩
-¡Se han Casado! ฅ^➢ﻌ➢^ฅ*:･ﾟ✧
+¡Se han Casado! à¸…^➢ﻌ➢^ฅ*:･ﾟ✧
 
 ➢.¸a Esposa @${sender.split('@')[0]} a¸.➢
 
@@ -49130,7 +49118,7 @@ break;
           const __botName = sock.user?.name || 'Bot';
           return sock.sendMessage(jid, {
             text:
-              '`' + __botName + '` Nᴇᴄᴇsιᴛᴀ sᴇʀ ᴀᴅᴍιɴ ᴅᴇʟ ɢʀᴜᴘᴏ ᴘʀιᴍᴇʀᴏ.'
+              '`' + __botName + '` Ná´‡á´„á´‡sÎ¹á´›á´€ sá´‡Ê€ á´€á´…á´Î¹É´ á´…á´‡ÊŸ É¢Ê€á´œá´˜á´ á´˜Ê€Î¹á´á´‡Ê€á´.'
           }, { quoted: msg });
         }
 
@@ -49272,7 +49260,7 @@ break;
           const __botName = sock.user?.name || 'Bot';
           return sock.sendMessage(jid, {
             text:
-              '`' + __botName + '` Nᴇᴄᴇsιᴛᴀ sᴇʀ ᴀᴅᴍιɴ ᴅᴇʟ ɢʀᴜᴘᴏ ᴘʀιᴍᴇʀᴏ.'
+              '`' + __botName + '` Ná´‡á´„á´‡sÎ¹á´›á´€ sá´‡Ê€ á´€á´…á´Î¹É´ á´…á´‡ÊŸ É¢Ê€á´œá´˜á´ á´˜Ê€Î¹á´á´‡Ê€á´.'
           }, { quoted: msg });
         }
 
@@ -49383,6 +49371,10 @@ break;
         }, { quoted: msg });
       }
       case 'staff': {
+      if (!canUseStaffCommand(staffContext, sender, 'staff')) {
+        await sock.sendMessage(jid, { text: '❌ Solo un STAFF de rango Administrador o superior puede usar /staff.' }, { quoted: msg });
+        break;
+      }
         // STAFF_V1: añadir owner secundario (solo owner principal)
         if (!isMainOwnerId(sender)) {
           return; // ignorar silenciosamente
@@ -49519,6 +49511,10 @@ break;
         }, { quoted: msg });
       }
       case 'delstaff': {
+      if (!canUseStaffCommand(staffContext, sender, 'delstaff')) {
+        await sock.sendMessage(jid, { text: '❌ Solo un STAFF de rango Administrador o superior puede usar /delstaff.' }, { quoted: msg });
+        break;
+      }
         // DELSTAFF_V1: quitar owner secundario (solo owner principal)
         if (!isMainOwnerId(sender)) {
           return;
@@ -49614,147 +49610,9 @@ break;
         }, { quoted: msg });
       }
       case 'role': {
-        // ROLE_V1: gestionar rango de owners secundarios (solo owner principal)
-        if (!isMainOwnerId(sender)) {
-          return; // ignorar
-        }
-
-        const __roleMentioned = Array.isArray(mentioned) ? mentioned : [];
-        const __roleCtx =
-          msg.message?.extendedTextMessage?.contextInfo ||
-          msg.message?.imageMessage?.contextInfo ||
-          msg.message?.videoMessage?.contextInfo ||
-          null;
-        let __roleTargetRaw =
-          __roleMentioned[0] ||
-          __roleCtx?.participant ||
-          null;
-
-        const __norm = v => String(v || '').trim().toLowerCase().split('@')[0].split(':')[0];
-
-        // Sin target: mostrar ayuda y rangos disponibles
-        if (!__roleTargetRaw) {
-          const __ranksList = Object.keys(RANGOS_SECUNDARIOS);
-          return sock.sendMessage(jid, {
-            text:
-              '◈ Uso: /role @usuario [rango]\n' +
-              '> O responde a su mensaje.\n\n' +
-              '◈ Rangos disponibles:\n' +
-              __ranksList.map(r => '➢ \u0060' + r + '\u0060').join('\n')
-          }, { quoted: msg });
-        }
-
-        // Resolver target a LID/JID
-        let __roleLid = null;
-        let __roleJid = null;
-        const __roleResolved = String(__roleTargetRaw).trim();
-
-        if (__roleResolved.toLowerCase().endsWith('@lid')) {
-          __roleLid = __roleResolved;
-          __roleJid = (db.missionLidToJid && db.missionLidToJid[__roleLid]) || null;
-        } else {
-          __roleJid = __roleResolved;
-          for (const [lid, jid] of Object.entries(db.missionLidToJid || {})) {
-            if (__norm(jid) === __norm(__roleResolved)) {
-              __roleLid = lid;
-              break;
-            }
-          }
-        }
-
-        const __roleTargetId = __roleLid || __roleJid;
-        if (!__roleTargetId) {
-          return sock.sendMessage(jid, {
-            text: '❌ No pude resolver el identificador del usuario.'
-          }, { quoted: msg });
-        }
-
-        // Verificar que sea owner secundario
-        if (!isSecondaryOwnerId(__roleLid) && !isSecondaryOwnerId(__roleJid) && !isSecondaryOwnerId(__roleTargetId)) {
-          return sock.sendMessage(jid, {
-            text: '❌ Ese usuario no es owner secundario.\n> Usa /staff primero para añadirlo.'
-          }, { quoted: msg });
-        }
-
-        // Determinar rango solicitado: args después de la mención
-        // Si estamos citando (no mención), el rango puede venir en args[0].
-        // Si es mención, el rango puede venir en args después del primer args que sea mención.
-        const __rankCandidates = [];
-        for (const a of args) {
-          const s = String(a || '').trim();
-          if (!s) continue;
-          // Ignorar tokens de mención (@2068...@2069)
-          if (/^@\u2068.*\u2069$/.test(s)) continue;
-          if (s.startsWith('@') && s.includes('@')) continue;
-          __rankCandidates.push(s);
-        }
-
-        const __requestedRank = __rankCandidates.join(' ').trim();
-
-        // Mostrar rango actual
-        if (!__requestedRank) {
-          const __currentRank =
-            (db.secondaryRanks && db.secondaryRanks[String(__roleTargetId).trim().toLowerCase()]) ||
-            'Sr. Novato';
-          const __name =
-            db.users?.[__roleLid]?.name ||
-            db.users?.[__roleJid]?.name ||
-            String(__roleTargetId).split('@')[0];
-          const __style = (s) => [...String(s || '')].map(c => {
-            const n = c.charCodeAt(0);
-            if (n >= 65 && n <= 90) return String.fromCodePoint(0x1D468 + n - 65);
-            if (n >= 97 && n <= 122) return String.fromCodePoint(0x1D482 + n - 97);
-            return c;
-          }).join('');
-          return sock.sendMessage(jid, {
-            text:
-              '✦ \u0060' + __style(__name) + '\u0060 ' +
-              __style('tiene el rango:') + '\n' +
-              '> \u0060' + __style(__currentRank) + '\u0060',
-            mentions: [__roleTargetId]
-          }, { quoted: msg });
-        }
-
-        // Validar y resolver el rango (acepta Sr.novato, sr novato, etc.)
-        const __canonicalRank = __resolveRankName(__requestedRank);
-        if (!__canonicalRank) {
-          const __ranksList = Object.keys(RANGOS_SECUNDARIOS);
-          return sock.sendMessage(jid, {
-            text:
-              '❌ Rango inválido: \u0060' + __requestedRank + '\u0060\n\n' +
-              '◈ Rangos disponibles:\n' +
-              __ranksList.map(r => '➢ \u0060' + r + '\u0060').join('\n')
-          }, { quoted: msg });
-        }
-
-        const __ok = __setSecondaryRank(__roleTargetId, __canonicalRank);
-        if (!__ok) {
-          return sock.sendMessage(jid, {
-            text: '❌ No se pudo asignar el rango.'
-          }, { quoted: msg });
-        }
-
-        saveDB();
-
-        const __name2 =
-          db.users?.[__roleLid]?.name ||
-          db.users?.[__roleJid]?.name ||
-          String(__roleTargetId).split('@')[0];
-        const __style2 = (s) => [...String(s || '')].map(c => {
-          const n = c.charCodeAt(0);
-          if (n >= 65 && n <= 90) return String.fromCodePoint(0x1D468 + n - 65);
-          if (n >= 97 && n <= 122) return String.fromCodePoint(0x1D482 + n - 97);
-          return c;
-        }).join('');
-
-        return sock.sendMessage(jid, {
-          text:
-            '✦ \u0060' + __style2(__name2) + '\u0060 ' +
-            __style2('ahora tiene el rango:') + '\n' +
-            '> \u0060' + __style2(__canonicalRank) + '\u0060',
-          mentions: [__roleTargetId]
-        }, { quoted: msg });
-      }
+   await sock.sendMessage(jid, { text: '❌ /role está desactivado. Los rangos se obtienen automáticamente por STATUS y antigüedad.' }, { quoted: msg });
+   break;
+ }
       case 'delar': {
         if (!isMainOwnerId(sender)) {
           return sock.sendMessage(jid, {
@@ -50295,7 +50153,7 @@ setTimeout(() => {
 
   const sent = await sock.sendMessage(jid,{
     text:
-`「✎」 @${target.split('@')[0]}, @${sender.split('@')[0]} te ha enviado una solicitud de intercambio de nivel.
+`ã€Œ✎」 @${target.split('@')[0]}, @${sender.split('@')[0]} te ha enviado una solicitud de intercambio de nivel.
 
 ☆ [@${sender.split('@')[0]}]
 └ Nivel actual: ${userA.level}
@@ -50390,7 +50248,7 @@ await saveDB();
 
 await sock.sendMessage(jid,{
   text:
-    '╭─【 XP BOOST 】─◆\n\n' +
+    '╭─【 XP BOOST ã€‘─◆\n\n' +
     'Grupo: ' + (db.groupNames?.[targetGroupId] || targetGroupId) + '\n' +
     'XP: x' + multiplier + '\n' +
     'Suerte /rw: x' + luckMultiplier + '\n' +
@@ -50453,7 +50311,7 @@ case 'gruposbots': {
   }
 
   await sock.sendMessage(jid,{
-    text:'╭─【 GRUPOS 】─◆\nTotal: ' + result.list.length + '\nUsa: /xpluck x10 20m x2 id NUMERO\n╰────────◆'
+    text:'╭─【 GRUPOS ã€‘─◆\nTotal: ' + result.list.length + '\nUsa: /xpluck x10 20m x2 id NUMERO\n╰────────◆'
   },{ quoted: msg });
 
   let chunk = '';
@@ -50488,63 +50346,55 @@ case 'anti-isn':
       case 'baltop': await handleBaltop(sock, msg, args); break;
       case 'baltopgp': await handleBaltopgp(sock, msg, args); break;
       case 'topgems': await handleTopGems(sock, msg, args); break;
-      case 'rangs':
-        await handleStaffRanks(sock, msg);
-        break;
-      case 'topstatus':
-        await handleTopStatus(sock, msg, args);
-        break;
-      case 'addrang': {
-        if (!isMainOwner) {
-          await sock.sendMessage(
-            jid,
-            { text: '❌ Solo el owner principal puede usar este comando.' },
-            { quoted: msg }
-          );
-          break;
+      case 'rangs': {
+      const ranks = STAFF_RANKS;
+      let txt = '☆ RANGOS STAFF☆\n\n';
+      for (let i = 0; i < ranks.length; i++) {
+        const r = ranks[i];
+        txt += `\`\`\`\n${i + 1}. ${r.name}\n`;
+        txt += `   ✧ STATUS mínimo » ${Number(r.min).toLocaleString()}\n`;
+        if (r.minDays && r.minDays > 0) {
+          txt += `   ✧ Antigüedad mínima » ${r.minDays} días\n`;
         }
-
-        const rankMatch = String(body || "")
-          .trim()
-          .match(/^\/addrang\s+(.+?)\s*\/\s*(\d+)\s*$/i);
-
-        if (!rankMatch) {
-          await sock.sendMessage(
-            jid,
-            { text: '◈ Uso: /addrang nombre del rango / status\n\nEjemplo: /addrang Staff Mítico / 750000' },
-            { quoted: msg }
-          );
-          break;
+        if (r.requiresOwnerAuth) {
+          txt += `   ✧ Requiere autorización del propietario principal\n`;
         }
-
-        const rankName = rankMatch[1].trim();
-        const minimumStatus = Number(rankMatch[2]);
-        const ranks = getStaffRanks();
-        const existingRank = ranks.find(
-          rank => rank.name.toLowerCase() === rankName.toLowerCase()
-        );
-
-        db.staffRanks = ranks.filter(
-          rank => rank.name.toLowerCase() !== rankName.toLowerCase()
-        );
-        db.staffRanks.push({
-          name: rankName,
-          min: minimumStatus
-        });
-        db.staffRanks.sort((a, b) => a.min - b.min);
-        saveDB();
-
-        await sock.sendMessage(
-          jid,
-          {
-            text:
-              `${existingRank ? '✅ Rango actualizado.' : '✅ Rango agregado.'}\n\n` +
-              `☆ ${rankName}\n> Requiere: ${minimumStatus.toLocaleString()} status`
-          },
-          { quoted: msg }
-        );
+        txt += `   ✧ Comandos » ${(r.commands || []).join(', ') || 'todos'}\n`;
+        txt += '\n';
+      }
+      await sock.sendMessage(jid, { text: txt }, { quoted: msg });
+      break;
+    }
+      case 'topstatus': {
+      const entries = Object.entries(db.staffProfiles || {})
+        .map(([id, p]) => ({ id, status: Number(p?.status) || 0 }))
+        .filter(e => e.status > 0)
+        .sort((a, b) => b.status - a.status);
+      if (!entries.length) {
+        await sock.sendMessage(jid, { text: '♧ No hay STATUS registrados.' }, { quoted: msg });
         break;
       }
+      const page = Math.max(1, parseInt(args[0] || '1', 10) || 1);
+      const perPage = 10;
+      const totalPages = Math.max(1, Math.ceil(entries.length / perPage));
+      const slice = entries.slice((page - 1) * perPage, page * perPage);
+      let txt = 'Top de usuarios con más STATUS\n\n';
+      for (let i = 0; i < slice.length; i++) {
+        const e = slice[i];
+        const pos = (page - 1) * perPage + i + 1;
+        const rank = getStaffRankV2(staffContext, e.id);
+        const name = db.users?.[e.id]?.name || String(e.id).split('@')[0];
+        txt += '✧ ' + (pos === 1 ? '♔ ' : '') + pos + ' » *' + name + '* » \`' + e.status.toLocaleString() + '\`\n';
+        txt += '   > Rango: ' + (rank?.name || '—') + '\n\n';
+      }
+      txt += '\n✧ Página *' + page + '* de *' + totalPages + '*';
+      await sock.sendMessage(jid, { text: txt }, { quoted: msg });
+      break;
+    }
+      case 'addrang': {
+   await sock.sendMessage(jid, { text: '❌ /addrang está desactivado. Los rangos STAFF ahora se obtienen automáticamente por STATUS y antigüedad.\n> Usa /rangs para ver los rangos disponibles.' }, { quoted: msg });
+   break;
+ }
 case 'pay':
   await handlePay(sock, msg, args, sender);
   break;
@@ -50776,7 +50626,7 @@ case 'ownerserie': {
     jid,
     {
       text:
-        `》 Owner de la serie actualizado\n\n` +
+        `ã€‹ Owner de la serie actualizado\n\n` +
         `✿ Serie » ${seriesCache.get(seriesName).name}\n` +
         `✿ Usuario » ${ownerName}\n` +
         `✿ Personajes actualizados » ${personajesActualizados}`,
@@ -51018,9 +50868,9 @@ async function getTrainCharacterImage(character) {
 }
 
 const STAT_FANCY_TRAIN = {
-  atk: 'Aƚαϙυε',
-  hp: 'Vιԃα',
-  damage: 'Dαñσ'
+  atk: 'AÆšÎ±Ï™Ï…Îµ',
+  hp: 'VÎ¹ÔƒÎ±',
+  damage: 'DÎ±ñσ'
 };
 const STAT_KEY_TRAIN = {
   atk: 'trainAtk',
@@ -51063,9 +50913,9 @@ export async function handleTrain(sock, msg, args, jid, sender) {
       const secs = Math.floor((remaining % 60000) / 1000);
       return sock.sendMessage(jid, {
         text:
-          'ദ്ദി(˶ᵕ ᵕ˶) ✦ 『 Eηƚɾεηαɱιεηƚσ 』\n\n' +
-          '୨୧ Pεɾʂσηαʝε » `' + character.name + '`\n' +
-          '⏳ *Eη ƈυɾʂσ* » `' + mins + 'm ' + secs + 's`\n\n' +
+          '✦ Entrenamiento 】\n\n' +
+          '• Personaje » `' + character.name + '`\n' +
+          '⏳ *EÎ· ÆˆÏ…É¾Ê‚Ïƒ* » `' + mins + 'm ' + secs + 's`\n\n' +
           '> ✧¡ Vuelve a usar */train* cuando termine.'
       }, { quoted: msg });
     }
@@ -51079,15 +50929,15 @@ export async function handleTrain(sock, msg, args, jid, sender) {
     saveCharacters();
 
     const finalText =
-      'ദ്ദി(˶ᵕ ᵕ˶) ✦ 『 Eηƚɾεηαɱιεηƚσ 』\n\n' +
-      '୨୧ Pεɾʂσηαʝε » `' + character.name + '`\n' +
-      '✦ *Nιʋεʅ* » `' + character.trainLevel + '`\n\n' +
-      '♡ `Sƚαƚʂ αƈƚυαʅεʂ`\n' +
-      '❥ *Aƚαϙυε* » `' + formatTrainNumber(character.trainAtk) + '`\n' +
-      '❥ *Vιԃα* » `' + formatTrainNumber(character.trainHp) + '`\n' +
-      '❥ *Dαñσ* » `' + formatTrainNumber(character.trainDamage) + '`\n\n' +
-      '> ✓ Eηƚɾεηαɱιεηƚσ ƈσɱρʅεƚαԃσ.\n' +
-      '> ✧¡ Pυεԃεʂ ʋσʅʋεɾ α εηƚɾεηαɾ ƈση */train*.';
+      '✦ Entrenamiento 】\n\n' +
+      '• Personaje » `' + character.name + '`\n' +
+      '✦ *NÎ¹Ê‹ÎµÊ…* » `' + character.trainLevel + '`\n\n' +
+      '♡ `SÆšÎ±ÆšÊ‚ Î±ÆˆÆšÏ…Î±Ê…ÎµÊ‚`\n' +
+      '❥ *AÆšÎ±Ï™Ï…Îµ* » `' + formatTrainNumber(character.trainAtk) + '`\n' +
+      '❥ *VÎ¹ÔƒÎ±* » `' + formatTrainNumber(character.trainHp) + '`\n' +
+      '❥ *DÎ±ñσ* » `' + formatTrainNumber(character.trainDamage) + '`\n\n' +
+      '> ✓ Entrenamiento ÆˆÏƒÉ±ÏÊ…ÎµÆšÎ±ÔƒÏƒ.\n' +
+      '> ✧¡ PÏ…ÎµÔƒÎµÊ‚ Ê‹ÏƒÊ…Ê‹ÎµÉ¾ Î± ÎµÎ·ÆšÉ¾ÎµÎ·Î±É¾ ÆˆÏƒÎ· */train*.';
 
     let media = null;
     try { media = await getTrainCharacterImage(character); } catch (e) {}
@@ -51154,15 +51004,15 @@ export async function handleTrain(sock, msg, args, jid, sender) {
   const afterVal = newStats[statKey];
 
   const text =
-    'ദ്ദി(˶ᵕ ᵕ˶) ✦ 『 Eηƚɾεηαɱιεηƚσ 』\n\n' +
-    '୨୧ Pεɾʂσηαʝε » `' + character.name + '`\n' +
-    '✦ *Nιʋεʅ»* `' + character.trainLevel + ' ➾ ' + (character.trainLevel + 1) + '`\n' +
-    '✧¡ *Dυɾαƈιóη »* `' + minutes + ' ɱιη`\n' +
-    '♡ *Mεʝσɾα »* `+' + gain + ' ' + statFancy + '`\n\n' +
+    '✦ Entrenamiento 】\n\n' +
+    '• Personaje » `' + character.name + '`\n' +
+    '✦ *NÎ¹Ê‹ÎµÊ…»* `' + character.trainLevel + ' ➾ ' + (character.trainLevel + 1) + '`\n' +
+    '✧¡ *DÏ…É¾Î±ÆˆÎ¹óη »* `' + minutes + ' É±Î¹Î·`\n' +
+    '♡ *MÎµÊÏƒÉ¾Î± »* `+' + gain + ' ' + statFancy + '`\n\n' +
     '❥ *' + statFancy + ' »* `' + formatTrainNumber(beforeVal) + ' ➾ ' + formatTrainNumber(afterVal) + '`\n' +
-    '✧ *Cσʂƚσ »* `' + formatTrainNumber(price) + ' ɠεɱαʂ 💎`\n\n' +
-    '> «💎 Gεɱαʂ ɾεʂƚαηƚεʂ » `' + formatTrainNumber(user.gems) + '`\n' +
-    '> ✧¡ Uʂα */train* αʅ ƚεɾɱιηαɾ.';
+    '✧ *CÏƒÊ‚ÆšÏƒ »* `' + formatTrainNumber(price) + ' É ÎµÉ±Î±Ê‚ 💎`\n\n' +
+    '> «💎 GÎµÉ±Î±Ê‚ É¾ÎµÊ‚ÆšÎ±Î·ÆšÎµÊ‚ » `' + formatTrainNumber(user.gems) + '`\n' +
+    '> ✧¡ UÊ‚Î± */train* Î±Ê… ÆšÎµÉ¾É±Î¹Î·Î±É¾.';
 
   let media = null;
   try { media = await getTrainCharacterImage(character); } catch (e) {}
@@ -51187,16 +51037,16 @@ export async function handleTinf(sock, msg, args, jid, sender) {
   const nextPrice = getTrainPrice(character);
 
   let text =
-    'ദ്ദി(˶ᵕ ᵕ˶) ✦ 『 Iηϝσ 』\n\n' +
-    '୨୧ *Pεɾʂσηαʝε* » `' + character.name + '`\n' +
-    '✧ *Aηιɱε* » `' + (character.anime || 'Desconocido') + '`\n' +
-    '✦ *Nιʋεʅ* » `' + character.trainLevel + '`\n\n' +
-    '♡ `Sƚαƚʂ`\n' +
-    '❥ *Aƚαϙυε* » `' + formatTrainNumber(character.trainAtk) + '`\n' +
-    '❥ *Vιԃα* » `' + formatTrainNumber(character.trainHp) + '`\n' +
-    '❥ *Dαñσ* » `' + formatTrainNumber(character.trainDamage) + '`\n\n' +
-    '> ✧ *Pσԃεɾ ƚσƚαʅ » ' + formatTrainNumber(power) + '*\n' +
-    '> 💎 *Pɾóxιɱσ εηƚɾεηαɱιεηƚσ* » `' + formatTrainNumber(nextPrice) + '`';
+    '✦ Info 】\n\n' +
+    '• *Personaje* » `' + character.name + '`\n' +
+    '✧ *AÎ·Î¹É±Îµ* » `' + (character.anime || 'Desconocido') + '`\n' +
+    '✦ *NÎ¹Ê‹ÎµÊ…* » `' + character.trainLevel + '`\n\n' +
+    '♡ `SÆšÎ±ÆšÊ‚`\n' +
+    '❥ *AÆšÎ±Ï™Ï…Îµ* » `' + formatTrainNumber(character.trainAtk) + '`\n' +
+    '❥ *VÎ¹ÔƒÎ±* » `' + formatTrainNumber(character.trainHp) + '`\n' +
+    '❥ *DÎ±ñσ* » `' + formatTrainNumber(character.trainDamage) + '`\n\n' +
+    '> ✧ *PÏƒÔƒÎµÉ¾ ÆšÏƒÆšÎ±Ê… » ' + formatTrainNumber(power) + '*\n' +
+    '> 💎 *PÉ¾óxιɱσ ÎµÎ·ÆšÉ¾ÎµÎ·Î±É±Î¹ÎµÎ·ÆšÏƒ* » `' + formatTrainNumber(nextPrice) + '`';
 
   if (character.trainPending && typeof character.trainPending === 'object') {
     const pending = character.trainPending;
@@ -51207,7 +51057,7 @@ export async function handleTinf(sock, msg, args, jid, sender) {
       const remaining = appliesAt - now;
       const mins = Math.floor(remaining / 60000);
       const secs = Math.floor((remaining % 60000) / 1000);
-      text += '\n>  *Eηƚɾεηαɱιεηƚσ » ' + mins + 'm ' + secs + 's ».*';
+      text += '\n>  *Entrenamiento » ' + mins + 'm ' + secs + 's ».*';
     }
   }
 
@@ -51321,9 +51171,9 @@ export async function handleBatalla(sock, msg, args, jid, sender) {
 
   return sock.sendMessage(jid, {
     text:
-      'ദ്ദി(˶ᵕ ᵕ˶) ══『 𝐁𝐀𝐓𝐀𝐋𝐋𝐀 』══\n\n' +
+      'à´¦àµà´¦à´¿(Ë¶áµ• áµ•Ë¶) ══『 BATALLA 】══\n\n' +
       `❖ ${charA.name} (Poder: ${formatTrainNumber(powerA)})\n` +
-      '   𝘃𝘀\n' +
+      '   vs\n' +
       `❖ ${charB.name} (Poder: ${formatTrainNumber(powerB)})\n\n` +
       `🏆 ¡Ganó *${winnerChar.name}*!\n` +
       `> Se lleva a *${loserChar.name}* al harem de @${String(winnerOwner).split('@')[0]}`,
@@ -52367,8 +52217,8 @@ export async function handleSetBotCurrency(
       jid,
       {
         text:
-`❀《✧》 *ᴅᴇʙᴇs ᴇsᴄʀɪʙɪʀ ᴜɴ ɴᴏᴍʙʀᴇ ᴅᴇ ᴍᴏɴᴇᴅᴀ ᴠáʟɪᴅᴏ › ᴍíɴɪᴍᴏ 4 ⋆ ᴍáxɪᴍᴏ 20 ᴄᴀʀᴀᴄᴛᴇʀᴇs*
-> ✧¡ ᴇᴊᴇᴍᴘʟᴏ › \`/setbotcurrency 𝙧፝֟𓂃𓈒☆̲❁. ❝\``
+`❀《✧》 *á´…á´‡Ê™á´‡s á´‡sá´„Ê€ÉªÊ™ÉªÊ€ á´œÉ´ É´á´á´Ê™Ê€á´‡ á´…á´‡ á´á´É´á´‡á´…á´€ á´ áʟɪᴅᴏ › á´íɴɪᴍᴏ 4 ⋆ á´áxɪᴍᴏ 20 á´„á´€Ê€á´€á´„á´›á´‡Ê€á´‡s*
+> ✧¡ á´‡á´Šá´‡á´á´˜ÊŸá´ › \`/setbotcurrency r፝֟𓂃𓈒☆̲❁. ❝\``
       },
       {
         quoted: msg
@@ -52482,9 +52332,9 @@ export async function handleSetBotCurrency(
     jid,
     {
       text:
-`✐ *ᴍᴏɴᴇᴅᴀ ᴀᴄᴛᴜᴀʟɪᴢᴀᴅᴀ ᴄᴏʀʀᴇᴄᴛᴀᴍᴇɴᴛᴇ*
-> ᴀɴᴛᴇʀɪᴏʀ ⇏\`${oldCurrency}\`
-> ᴀʜᴏʀᴀ ⇏\`${currency}\``
+`✐ *á´á´É´á´‡á´…á´€ á´€á´„á´›á´œá´€ÊŸÉªá´¢á´€á´…á´€ á´„á´Ê€Ê€á´‡á´„á´›á´€á´á´‡É´á´›á´‡*
+> á´€É´á´›á´‡Ê€Éªá´Ê€ ⇏\`${oldCurrency}\`
+> á´€Êœá´Ê€á´€ ⇏\`${currency}\``
     },
     {
       quoted: msg
@@ -53091,3 +52941,4 @@ export async function handleAddAlias(sock, msg, args, sender) {
     text: texto
   }, { quoted: msg });
 }
+
