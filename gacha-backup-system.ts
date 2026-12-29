@@ -131,6 +131,117 @@ export async function crearCopia(sock, db, owner) {
 
 
 
+
+export function restaurarCopia(nombre) {
+  if (
+    typeof nombre !== "string" ||
+    !/^characters-[\w.-]+\.json$/.test(nombre) ||
+    path.basename(nombre) !== nombre
+  ) {
+    throw new Error("Nombre de copia no válido.");
+  }
+
+  const rutaCopia = path.resolve(BACKUP_DIR, nombre);
+
+  if (path.dirname(rutaCopia) !== path.resolve(BACKUP_DIR)) {
+    throw new Error("La ruta de la copia no es válida.");
+  }
+
+  if (!fs.existsSync(rutaCopia)) {
+    throw new Error("La copia seleccionada no existe.");
+  }
+
+  const contenido = fs.readFileSync(rutaCopia, "utf8");
+  const datos = JSON.parse(contenido);
+
+  if (!Array.isArray(datos)) {
+    throw new Error("La copia no contiene una lista válida de personajes.");
+  }
+
+  const directorio = path.dirname(CHARACTERS_FILE);
+  const temporal = path.join(
+    directorio,
+    `.characters-restcopia-${Date.now()}.tmp`
+  );
+
+  const respaldo = CHARACTERS_FILE +
+    `.before-restcopia-${Date.now()}.bak`;
+
+  let respaldoCreado = false;
+
+  try {
+    if (fs.existsSync(CHARACTERS_FILE)) {
+      fs.copyFileSync(CHARACTERS_FILE, respaldo);
+      respaldoCreado = true;
+    }
+
+    fs.writeFileSync(temporal, contenido, "utf8");
+
+    const comprobacion = JSON.parse(
+      fs.readFileSync(temporal, "utf8")
+    );
+
+    if (!Array.isArray(comprobacion)) {
+      throw new Error("El archivo temporal no es válido.");
+    }
+
+    fs.copyFileSync(temporal, CHARACTERS_FILE);
+
+    const restaurados = JSON.parse(
+      fs.readFileSync(CHARACTERS_FILE, "utf8")
+    );
+
+    if (!Array.isArray(restaurados)) {
+      throw new Error("Falló la verificación final.");
+    }
+
+    return {
+      cantidad: restaurados.length,
+      peso: fs.statSync(CHARACTERS_FILE).size,
+      respaldo: respaldoCreado ? respaldo : null
+    };
+  } catch (error) {
+    if (respaldoCreado) {
+      try {
+        fs.copyFileSync(respaldo, CHARACTERS_FILE);
+      } catch (rollbackError) {
+        throw new Error(
+          `${error.message}. Falló también la recuperación: ${rollbackError.message}`
+        );
+      }
+    }
+
+    throw error;
+  } finally {
+    if (fs.existsSync(temporal)) {
+      fs.unlinkSync(temporal);
+    }
+  }
+}
+
+export function eliminarCopia(nombre) {
+  if (
+    typeof nombre !== "string" ||
+    !/^characters-[\w.-]+\.json$/.test(nombre) ||
+    path.basename(nombre) !== nombre
+  ) {
+    throw new Error("Nombre de copia no válido.");
+  }
+
+  const directorioBackups = path.resolve(BACKUP_DIR);
+  const ruta = path.resolve(directorioBackups, nombre);
+
+  if (path.dirname(ruta) !== directorioBackups) {
+    throw new Error("Ruta de copia no válida.");
+  }
+
+  if (!fs.existsSync(ruta)) {
+    return false;
+  }
+
+  fs.unlinkSync(ruta);
+  return true;
+}
 export function restaurarMayor() {
 
   const archivos =

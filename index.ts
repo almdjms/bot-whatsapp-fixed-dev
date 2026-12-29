@@ -1162,7 +1162,9 @@ import {
   iniciarBackupAutomatico,
   crearCopia,
   listarCopias,
-  restaurarMayor
+  restaurarMayor,
+  restaurarCopia,
+  eliminarCopia
 } from "./gacha-backup-system.js";
 
 import {
@@ -42999,7 +43001,7 @@ case 'creatingcopia': {
 
 
 case 'restcopia': {
-  // SOLO OWNER PRINCIPAL
+  // Solo el owner principal puede restaurar copias.
   if (sender !== OWNER_NUMBER) {
     break;
   }
@@ -43014,159 +43016,67 @@ case 'restcopia': {
   ) {
     return sock.sendMessage(
       jid,
+      { text: "Uso: /restcopia <número>" },
+      { quoted: msg }
+    );
+  }
+
+  const copias = listarCopias();
+
+  if (!copias.length) {
+    return sock.sendMessage(
+      jid,
+      { text: "No hay copias de seguridad disponibles." },
+      { quoted: msg }
+    );
+  }
+
+  if (numero > copias.length) {
+    return sock.sendMessage(
+      jid,
       {
-        text:
-          "❌ Uso incorrecto.\n\n" +
-          "◈ Usa:\n" +
-          "/restcopia [número]\n\n" +
-          "◈ Ejemplo:\n" +
-          "/restcopia 1"
+        text: `Número inválido. Hay ${copias.length} copias disponibles.`
       },
       { quoted: msg }
     );
   }
 
+  const copia = copias[numero - 1];
+
   try {
-    const copias = listarCopias();
-
-    if (!copias.length) {
-      return sock.sendMessage(
-        jid,
-        {
-          text:
-            "◈ No existen copias disponibles para restaurar."
-        },
-        { quoted: msg }
-      );
-    }
-
-    if (numero > copias.length) {
-      return sock.sendMessage(
-        jid,
-        {
-          text:
-            "❌ Esa copia no existe.\n\n" +
-            "◈ Copias disponibles: " + copias.length
-        },
-        { quoted: msg }
-      );
-    }
-
-    const copia = copias[numero - 1];
+    const resultado = restaurarCopia(copia.nombre);
 
     await sock.sendMessage(
       jid,
       {
         text:
-          "⏳ RESTAURANDO COPIA...\n\n" +
-          "◈ Copia: " + numero + "\n" +
-          "◈ Archivo: " + copia.nombre + "\n" +
-          "◈ Personajes: " + copia.cantidad + "\n" +
-          "° Peso: " +
-          (Number(copia.peso) / 1024 / 1024).toFixed(2) +
-          " MB\n\n" +
-          "◈ Espera un momento."
-      },
-      { quoted: msg }
-    );
-
-    const rutaCopia =
-      "/storage/emulated/0/gacha/backups/" + copia.nombre;
-
-    if (!fs.existsSync(rutaCopia)) {
-      return sock.sendMessage(
-        jid,
-        {
-          text:
-            " La copia seleccionada no existe físicamente.\n\n" +
-            "◈ Archivo: " + copia.nombre
-        },
-        { quoted: msg }
-      );
-    }
-
-    const data = JSON.parse(
-      fs.readFileSync(rutaCopia, "utf8")
-    );
-
-    if (!Array.isArray(data)) {
-      throw new Error(
-        "La copia no contiene una lista válida de personajes."
-      );
-    }
-
-    const charactersPath =
-      "/storage/emulated/0/gacha/characters.json";
-
-    const restauracionBackup =
-      charactersPath +
-      ".before-restcopia-" +
-      Date.now() +
-      ".bak";
-
-    // Guardar el characters.json actual antes de restaurar.
-    if (fs.existsSync(charactersPath)) {
-      fs.copyFileSync(
-        charactersPath,
-        restauracionBackup
-      );
-    }
-
-    // Restaurar la copia elegida.
-    fs.copyFileSync(
-      rutaCopia,
-      charactersPath
-    );
-
-    const verificacion = JSON.parse(
-      fs.readFileSync(charactersPath, "utf8")
-    );
-
-    if (!Array.isArray(verificacion)) {
-      throw new Error(
-        "La restauración no produjo un characters.json válido."
-      );
-    }
-
-    await sock.sendMessage(
-      jid,
-      {
-        text:
-          "✓ COPIA RESTAURADA CORRECTAMENTE\n\n" +
-          "◈ Copia: " + numero + "\n" +
-          "◈ Archivo: " + copia.nombre + "\n" +
-          "◈ Personajes restaurados: " +
-          verificacion.length + "\n" +
-          "° Peso: " +
-          (Number(copia.peso) / 1024 / 1024).toFixed(2) +
-          " MB\n\n" +
-          "◈ Restauración completada."
+          "COPIA RESTAURADA CORRECTAMENTE\n\n" +
+          "Archivo: " + copia.nombre + "\n" +
+          "Personajes restaurados: " + resultado.cantidad + "\n" +
+          "Peso: " + (resultado.peso / 1024 / 1024).toFixed(2) + " MB\n" +
+          (resultado.respaldo
+            ? "Respaldo anterior: " + resultado.respaldo + "\n"
+            : "No existía un archivo anterior que respaldar.\n") +
+          "\nRestauración completada."
       },
       { quoted: msg }
     );
 
     console.log(
-      "☆ /restcopia ejecutado por:",
+      "/restcopia ejecutado por:",
       sender,
       "| Copia:",
       copia.nombre,
       "| Personajes:",
-      verificacion.length
+      resultado.cantidad
     );
-
   } catch (error) {
-    console.error(
-      "❌ Error en /restcopia:",
-      error
-    );
+    console.error("Error en /restcopia:", error);
 
     await sock.sendMessage(
       jid,
       {
-        text:
-          "❌ No se pudo restaurar la copia.\n\n" +
-          "◈ Error:\n" +
-          error.message
+        text: "No se pudo restaurar la copia:\n" + error.message
       },
       { quoted: msg }
     );
@@ -43174,7 +43084,6 @@ case 'restcopia': {
 
   break;
 }
-
 case 'delcopias': {
 
   // Owner principal y owners secundarios
@@ -43217,13 +43126,10 @@ case 'delcopias': {
 
   for (const copia of copias) {
 
-    const rutaCopia =
-      "/storage/emulated/0/gacha/backups/" +
-      copia.nombre;
 
     try {
 
-      if (!fs.existsSync(rutaCopia)) {
+      if (!eliminarCopia(copia.nombre)) {
         noEncontradas++;
         continue;
       }
@@ -43231,7 +43137,7 @@ case 'delcopias': {
       const peso =
         Number(copia.peso) || 0;
 
-      fs.unlinkSync(rutaCopia);
+
 
       eliminadas++;
       espacioLiberado += peso;
@@ -43365,13 +43271,10 @@ case 'delcopia': {
 
   const copia = copias[numero - 1];
 
-  const rutaCopia =
-    "/storage/emulated/0/gacha/backups/" +
-    copia.nombre;
 
   try {
 
-    if (!fs.existsSync(rutaCopia)) {
+    if (!eliminarCopia(copia.nombre)) {
       return sock.sendMessage(
         jid,
         {
@@ -43386,7 +43289,7 @@ case 'delcopia': {
       );
     }
 
-    fs.unlinkSync(rutaCopia);
+
 
     await sock.sendMessage(
       jid,
