@@ -1,4 +1,4 @@
-﻿import path from 'path';
+import path from 'path';
 import fs from 'fs';
 
 function detectDefaultMediaPath(): string {
@@ -6,7 +6,7 @@ function detectDefaultMediaPath(): string {
     return path.join(process.cwd(), 'media-external');
   }
 
-  return '/mnt/nube';
+  return path.join(process.cwd(), 'media-external');
 }
 
 export const MEDIA_PATH: string =
