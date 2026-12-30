@@ -6,31 +6,38 @@ import path from "path";
 // Windows: usa ./characters.json
 // Android: usa /storage/emulated/0/gacha/characters.json
 
-const ANDROID_GACHA_PATH = "/storage/emulated/0/gacha";
-const WINDOWS_GACHA_PATH = ".";
+let GACHA_PATH = process.env.GACHA_PATH
+  ? path.resolve(process.env.GACHA_PATH)
+  : process.cwd();
 
-const ANDROID_CHARACTERS_FILE =
-  path.join(ANDROID_GACHA_PATH, "characters.json");
-
-const WINDOWS_CHARACTERS_FILE =
-  path.join(WINDOWS_GACHA_PATH, "characters.json");
-
-const USE_ANDROID_STORAGE =
-  fs.existsSync(ANDROID_CHARACTERS_FILE);
-
-const GACHA_PATH = USE_ANDROID_STORAGE
-  ? ANDROID_GACHA_PATH
-  : WINDOWS_GACHA_PATH;
-
-const CHARACTERS_FILE = path.join(
+let CHARACTERS_FILE = path.join(
   GACHA_PATH,
   "characters.json"
 );
 
-const BACKUP_DIR = path.join(GACHA_PATH, "backups");
+let BACKUP_DIR = path.join(
+  GACHA_PATH,
+  "backups"
+);
 
-if (!fs.existsSync(BACKUP_DIR)) {
+export function configurarRutaGacha(directorio) {
+  if (typeof directorio !== "string" || !directorio.trim()) {
+    throw new Error("Ruta Gacha no válida.");
+  }
+
+  GACHA_PATH = path.resolve(directorio);
+  CHARACTERS_FILE = path.join(
+    GACHA_PATH,
+    "characters.json"
+  );
+  BACKUP_DIR = path.join(
+    GACHA_PATH,
+    "backups"
+  );
+
   fs.mkdirSync(BACKUP_DIR, { recursive: true });
+
+  console.log("[GACHA BACKUP] Ruta configurada:", CHARACTERS_FILE);
 }
 
 

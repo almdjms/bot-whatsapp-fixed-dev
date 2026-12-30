@@ -1164,7 +1164,8 @@ import {
   listarCopias,
   restaurarMayor,
   restaurarCopia,
-  eliminarCopia
+  eliminarCopia,
+  configurarRutaGacha
 } from "./gacha-backup-system.js";
 
 import {
@@ -2138,6 +2139,7 @@ const GACHA_PATH = [
   || process.env.GACHA_PATH || path.dirname(GACHA_IMAGES_PATH);
 console.error('[RUTAS] characters.json en:', GACHA_PATH);
 const CHARACTERS_FILE = path.join(GACHA_PATH, 'characters.json');
+configurarRutaGacha(GACHA_PATH);
 const VIDEOS_FILE = path.join(GACHA_PATH, 'videos.json');
 const HASHES_FILE = path.join(ACTIONS_PATH, 'hashes.json');
 fs.mkdirSync(ACTIONS_PATH, { recursive: true });
@@ -43045,6 +43047,14 @@ case 'restcopia': {
 
   try {
     const resultado = restaurarCopia(copia.nombre);
+
+    loadCharactersCache();
+
+    if (charactersCache.length !== resultado.cantidad) {
+      throw new Error(
+        "El archivo fue restaurado, pero el caché no coincide con la cantidad recuperada."
+      );
+    }
 
     await sock.sendMessage(
       jid,
