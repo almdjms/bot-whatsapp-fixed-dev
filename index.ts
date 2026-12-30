@@ -380,6 +380,27 @@ function rewardInvalidMediaRepair(character, repairer) {
   return reward.status;
 }
 
+// STAFF_V2: es staff quien es owner, owner secundario o recibió rango con /role
+function __isStaffMember(id) {
+  return isMainOwnerId(id) || isSecondaryOwnerId(id) ||
+    db.staffProfiles?.[id]?.manualRank === true;
+}
+
+// ¿El rango del usuario le permite ESTE comando de staff?
+function __hasRankGrant(id, command, subcommand) {
+  if (!__isStaffMember(id)) return false;
+
+  let cmd = String(command || '').toLowerCase();
+  if (cmd === 'mio') cmd += ' ' + String(subcommand || '').toLowerCase();
+
+  const listed = Object.values(STAFF_COMMANDS).some(list => list.includes(cmd));
+  // add<categoria> solo si la categoría de GIF existe (nunca /addp, /adds, etc.)
+  const reaction = cmd.startsWith('add') && cmd.length > 3 &&
+    fs.existsSync(__reactionDir(cmd.slice(3)));
+
+  return (listed || reaction) && canUseStaffCommand(staffContext, id, cmd);
+}
+
 // STAFF_V2: filtro de permisos por rango STAFF
 function __isCommandAllowedForRank(sender, command, subcommand) {
   if (isMainOwnerId(sender)) return true;
@@ -24231,7 +24252,7 @@ export async function handleCleanImg(
     time: Date.now()
   });
 
-  const isStaff = isMainOwnerId(sender) || isSecondaryOwnerId(sender);
+  const isStaff = __isStaffMember(sender);
 
   // ═══════════════════════════════════════════════════════════
   // 1. FORZAR CITACIÓN OBLIGATORIA
@@ -27081,7 +27102,12 @@ const isMainOwner =
   isMainOwnerId(sender);
 
 const isStaffOwner =
-  isSecondaryOwnerId(sender);
+  isSecondaryOwnerId(sender) ||
+  (isCmd && __hasRankGrant(
+    sender,
+    command,
+    body.slice(prefix.length).trim().split(/ +/)[1]
+  ));
 
 const isOwner =
   isMainOwner || isStaffOwner;
@@ -33160,14 +33186,7 @@ function __reactionSaveHashes(action, hashes) {
 }
 function __reactionHash(buffer) { return crypto.createHash('sha256').update(buffer).digest('hex'); }
 function __reactionAllowed(sender) {
-  if (isMainOwnerId(sender)) return true;
-  if (!isSecondaryOwnerId(sender)) return false;
-  try {
-    const rank = (typeof __getSecondaryRank === 'function') ? __getSecondaryRank(sender) : null;
-    if (rank === 'Sr. Novato' || rank === 'Sr. Owner') return true;
-    if (!rank) return true;
-    return false;
-  } catch (e) { return true; }
+  return __isStaffMember(sender);
 }
 function __reactionListCategories() {
   try {
@@ -39893,8 +39912,20 @@ if (isCmd) {
       fs.writeFileSync(filePath, buffer);
       hashes[hash] = { gender: genderArg, file: fileName, addedAt: Date.now() };
       __reactionSaveHashes(actionName, hashes);
+      try {
+        awardStaffStatus(staffContext, {
+          staffId: sender,
+          amount: 5,
+          action: 'add_reaction_gif',
+          actor: sender,
+          eventId: `${STAFF_REWARD_IDS.ADD_REACTION_GIF}:${actionName}:${hash}`
+        });
+      } catch (e) { console.error('[STAFF REWARD GIF]', e); }
       const { m, h, total } = __reactionCountByGender(actionName);
       await sock.sendMessage(jid, { text: 'GIF agregado a ' + actionName + ' (' + genderArg + '). Total: ' + total + ' (m:' + m + ' h:' + h + ')' }, { quoted: msg });
+      return;
+    } else if (__isStaffMember(sender) && /^(m|h)$/i.test(String(args[0] || ''))) {
+      await sock.sendMessage(jid, { text: 'La categoría ' + actionName + ' no existe. Se crea con /newgif ' + actionName }, { quoted: msg });
       return;
     }
   }
@@ -45113,6 +45144,7 @@ case 'delgif': {
   fs.rmSync(dir, { recursive: true, force: true });
   return sock.sendMessage(jid, { text: 'Categoria ' + cat + ' eliminada.' }, { quoted: msg });
 }
+case 'listgifs':
 case 'listgif': {
   if (!__reactionAllowed(sender)) break;
   const cats = __reactionListCategories();
@@ -45563,6 +45595,10 @@ break;
 }
 
     case 'cleanimg': {
+      if (!__hasRankGrant(sender, 'cleanimg')) {
+        await sock.sendMessage(jid, { text: '❌ Solo un STAFF de rango Especialista o superior puede usar /cleanimg.' }, { quoted: msg });
+        break;
+      }
   const data = body
     .slice('/cleanimg'.length)
     .trim()
@@ -45607,6 +45643,10 @@ break;
 
   
       case 'cleanimgv': {
+      if (!__hasRankGrant(sender, 'cleanimgv')) {
+        await sock.sendMessage(jid, { text: '❌ Solo un STAFF de rango Especialista o superior puede usar /cleanimgv.' }, { quoted: msg });
+        break;
+      }
 
 const data = body
   .slice(prefix.length + 'cleanimgv'.length)
@@ -45659,7 +45699,7 @@ if (
   );
 }
 
-const sender =
+const albumSender =
   msg.key.participant ||
   msg.participant ||
   msg.key.remoteJid;
@@ -45668,12 +45708,12 @@ let images = [];
 
 // Primero intenta obtener el álbum
 const activeAlbumImages =
-  (pendingAlbums[sender] || []).filter(
+  (pendingAlbums[albumSender] || []).filter(
     entry => Date.now() - entry.time < 300000
   );
 
 if (activeAlbumImages.length) {
-  pendingAlbums[sender] = activeAlbumImages;
+  pendingAlbums[albumSender] = activeAlbumImages;
 }
 
 if (
@@ -45685,11 +45725,11 @@ if (
 }
 // Si no hay álbum usa las imágenes recientes
 else if (
-  recentImages[sender] &&
-  recentImages[sender].length
+  recentImages[albumSender] &&
+  recentImages[albumSender].length
 ) {
 
-  images = recentImages[sender].filter(
+  images = recentImages[albumSender].filter(
     entry => Date.now() - entry.time < 300000
   );
 
@@ -45763,17 +45803,21 @@ await handleCleanImgV(
   nombreCarro,
   acceleration,
   buffers,
-  sender
+  albumSender
 );
 
 // Limpiar para no mezclar con el siguiente vehículo
-delete recentImages[sender];
-delete pendingAlbums[sender];
+delete recentImages[albumSender];
+delete pendingAlbums[albumSender];
 
 break;
 }
      
       case 'testtag':
+      if (!__hasRankGrant(sender, 'testtag')) {
+        await sock.sendMessage(jid, { text: '❌ Solo un STAFF de rango Colaborador o superior puede usar /testtag.' }, { quoted: msg });
+        break;
+      }
 
   await handleTestTag(
     sock,
@@ -48026,7 +48070,7 @@ case 'settag': {
   }
 
   const isCreator = char.creator === sender;
-  if (!isMainOwnerId(sender) && !isSecondaryOwnerId(sender) && !isCreator) {
+  if (!isCreator && !__hasRankGrant(sender, 'settag')) {
     return sock.sendMessage(jid, { 
       text: '◈ No tienes permiso para modificar este personaje.' 
     }, { quoted: msg });
@@ -48308,6 +48352,10 @@ case 'addsongk': {
   break;
       case 'ainfo': await handleAinfo(sock, msg, args, jid); break;
       case 'delserie':
+      if (!__hasRankGrant(sender, 'delserie')) {
+        await sock.sendMessage(jid, { text: '❌ Solo un STAFF de rango Supervisor o superior puede usar /delserie.' }, { quoted: msg });
+        break;
+      }
 await handleDelSerie(
   sock,
   msg,
