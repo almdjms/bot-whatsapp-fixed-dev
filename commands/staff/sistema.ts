@@ -11,6 +11,7 @@ export interface StaffProfile {
   completedSeries: string[];
   rank: StaffRank;
   rankSince: number;
+  manualRank?: boolean;
 }
 
 export interface StaffContext {
@@ -218,8 +219,18 @@ if (currentIndex >= STAFF_RANKS.length - 1) {
 return { promoted: false, newRank: null, previousRank: profile.rank };
 }
 
+// Rango fijo asignado con /role: no se toca
+if (profile.manualRank) {
+return { promoted: false, newRank: null, previousRank: profile.rank };
+}
+
 const currentRankDef = STAFF_RANKS[currentIndex];
 const nextRankDef = STAFF_RANKS[currentIndex + 1];
+
+// Supremo solo se asigna manualmente
+if (nextRankDef.name === 'Administrador Supremo') {
+return { promoted: false, newRank: null, previousRank: profile.rank };
+}
 
 // Verificar requisitos del SIGUIENTE rango
 const hasEnoughStatus = profile.status >= nextRankDef.threshold;
@@ -272,6 +283,24 @@ export function approveSupremePromotion(
 
   ctx.saveDB();
   return true;
+}
+
+export function refreshAllStaffRanks(ctx: StaffContext): void {
+  ensureStaffSystem(ctx);
+
+  const profiles = ctx.db.staffProfiles || {};
+
+  for (const staffId of Object.keys(profiles)) {
+    try {
+      refreshStaffRank(ctx, staffId);
+    } catch (error) {
+      console.error(
+        '[STAFF] Error actualizando rango de',
+        staffId,
+        error
+      );
+    }
+  }
 }
 
 export function canUseStaffCommand(
@@ -391,60 +420,43 @@ export const STAFF_REWARD_IDS = {
 
 // ============================================================
 // NOTIFICACIÓN AUTOMÁTICA DE ASCENSO
+// Solo se encola; index.ts busca un grupo con /events donde esté el usuario.
 // ============================================================
 function notifyStaffPromotion(
-ctx: StaffContext,
-staffId: string,
-previousRank: StaffRank,
-newRank: StaffRank
+  ctx: StaffContext,
+  staffId: string,
+  previousRank: StaffRank,
+  newRank: StaffRank
 ): void {
-try {
-const db = ctx.db;
-// Buscar grupo con events activado
-let targetGroupJid: string | null = null;
+  const queue: any[] = Array.isArray(ctx.db.pendingStaffNotifications)
+    ? ctx.db.pendingStaffNotifications
+    : [];
 
-if (db.groups && typeof db.groups === 'object') {
-for (const [gid, gData] of Object.entries(db.groups)) {
-if (gData && (gData as any).events === true) {
-targetGroupJid = gid;
-break; // Usamos el primero que encontremos (determinista por orden de inserción)
-}
-}
+  // Un solo aviso pendiente por usuario (el más reciente)
+  ctx.db.pendingStaffNotifications = [
+    ...queue.filter(n => n?.staffId && n.staffId !== staffId),
+    { staffId, previousRank, newRank, timestamp: Date.now() }
+  ];
+  ctx.saveDB();
 }
 
-if (!targetGroupJid) return; // No hay grupo con events on
+export function setStaffRank(
+  ctx: StaffContext,
+  staffId: string,
+  rank: StaffRank | null
+): StaffProfile {
+  const profile = getStaffProfile(ctx, staffId);
 
-// Obtener nombre del usuario
-const userName = db.users?.[staffId]?.name || staffId.split('@')[0];
+  if (rank) {
+    profile.rank = rank;
+    profile.rankSince = Date.now();
+    profile.manualRank = true;
+  } else {
+    delete profile.manualRank;
+  }
 
-// Construir mensaje
-const message = 
-`🎉 ¡Ascenso Automático! 🎉\n\n` +
-`👤 Usuario: @${staffId.split('@')[0]}\n` +
-`📈 Rango Anterior: ${previousRank}\n` +
-`🚀 Nuevo Rango: ${newRank}\n\n` +
-`> El sistema ha detectado que cumpliste los requisitos de STATUS y antigüedad.`;
-
-// Intentar enviar usando el socket global si está disponible
-// Nota: En el contexto de sistema.ts no tenemos sock directo, 
-// pero podemos exponer una callback o asumir que el caller lo maneja.
-// Dado que sistema.ts es puro lógica, lanzamos un evento o guardamos en cola.
-// Para simplificar y cumplir con "no inventar", usaremos una propiedad en db para que index.ts la procese,
-// O mejor aún, como index.ts importa sistema.ts, podemos pasar el sock si refactorizamos.
-// PERO, la instrucción dice "Respeta la arquitectura". 
-// La arquitectura actual de sistema.ts NO tiene acceso a sock.
-// Solución: Guardamos la notificación pendiente en DB para que el loop principal de index.ts la envíe.
-if (!db.pendingStaffNotifications) db.pendingStaffNotifications = [];
-db.pendingStaffNotifications.push({
-jid: targetGroupJid,
-text: message,
-mentions: [staffId],
-timestamp: Date.now()
-});
-ctx.saveDB();
-
-} catch (e) {
-console.error('[STAFF NOTIFY] Error preparando notificación:', e);
+  ctx.saveDB();
+  return profile;
 }
-}
+
 
