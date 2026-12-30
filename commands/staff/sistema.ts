@@ -201,34 +201,49 @@ export function getStaffRankProgress(
 }
 
 export function refreshStaffRank(
-  ctx: StaffContext,
-  staffId: string
-): StaffRank {
-  const profile = getStaffProfile(ctx, staffId);
-  const currentIndex = STAFF_RANKS.findIndex(
-    rank => rank.name === profile.rank
-  );
+ctx: StaffContext,
+staffId: string
+): { promoted: boolean; newRank: StaffRank | null; previousRank: StaffRank } {
+const profile = getStaffProfile(ctx, staffId);
+const currentIndex = STAFF_RANKS.findIndex(
+rank => rank.name === profile.rank
+);
 
-  if (currentIndex < 0 || currentIndex >= STAFF_RANKS.length - 2) {
-    return profile.rank;
-  }
+if (currentIndex < 0) {
+return { promoted: false, newRank: null, previousRank: profile.rank };
+}
 
-  const current = STAFF_RANKS[currentIndex];
-  const next = STAFF_RANKS[currentIndex + 1];
+// Si ya es el rango máximo (Administrador Supremo), no asciende automáticamente
+if (currentIndex >= STAFF_RANKS.length - 1) {
+return { promoted: false, newRank: null, previousRank: profile.rank };
+}
 
-  const elapsed = Date.now() - Number(profile.rankSince || Date.now());
-  const minimumMs = current.days * 24 * 60 * 60 * 1000;
+const currentRankDef = STAFF_RANKS[currentIndex];
+const nextRankDef = STAFF_RANKS[currentIndex + 1];
 
-  if (
-    profile.status >= next.threshold &&
-    elapsed >= minimumMs
-  ) {
-    profile.rank = next.name;
-    profile.rankSince = Date.now();
-    ctx.saveDB();
-  }
+// Verificar requisitos del SIGUIENTE rango
+const hasEnoughStatus = profile.status >= nextRankDef.threshold;
+const elapsed = Date.now() - Number(profile.rankSince || 0);
+const minimumMs = currentRankDef.days * 24 * 60 * 60 * 1000;
+const hasEnoughTime = elapsed >= minimumMs;
 
-  return profile.rank;
+if (hasEnoughStatus && hasEnoughTime) {
+const previousRank = profile.rank;
+profile.rank = nextRankDef.name;
+profile.rankSince = Date.now();
+ctx.saveDB();
+
+// Notificar ascenso
+try {
+notifyStaffPromotion(ctx, staffId, previousRank, nextRankDef.name);
+} catch (e) {
+console.error('[STAFF] Error notificando ascenso:', e);
+}
+
+return { promoted: true, newRank: nextRankDef.name, previousRank };
+}
+
+return { promoted: false, newRank: null, previousRank: profile.rank };
 }
 
 export function approveSupremePromotion(
@@ -371,6 +386,65 @@ export const STAFF_REWARD_IDS = {
   FIX_TECHNICAL_ERROR: 'fix_tech_error',
   REPORT_ERROR_FIXED: 'report_fixed',
   CREATE_CATEGORY: 'create_category',
-  CREATE_SERIE_COMPLETE: 'create_serie_complete',
   MISSION_COMPLETE: 'mission_complete'
 };
+
+// ============================================================
+// NOTIFICACIÓN AUTOMÁTICA DE ASCENSO
+// ============================================================
+function notifyStaffPromotion(
+ctx: StaffContext,
+staffId: string,
+previousRank: StaffRank,
+newRank: StaffRank
+): void {
+try {
+const db = ctx.db;
+// Buscar grupo con events activado
+let targetGroupJid: string | null = null;
+
+if (db.groups && typeof db.groups === 'object') {
+for (const [gid, gData] of Object.entries(db.groups)) {
+if (gData && (gData as any).events === true) {
+targetGroupJid = gid;
+break; // Usamos el primero que encontremos (determinista por orden de inserción)
+}
+}
+}
+
+if (!targetGroupJid) return; // No hay grupo con events on
+
+// Obtener nombre del usuario
+const userName = db.users?.[staffId]?.name || staffId.split('@')[0];
+
+// Construir mensaje
+const message = 
+`🎉 ¡Ascenso Automático! 🎉\n\n` +
+`👤 Usuario: @${staffId.split('@')[0]}\n` +
+`📈 Rango Anterior: ${previousRank}\n` +
+`🚀 Nuevo Rango: ${newRank}\n\n` +
+`> El sistema ha detectado que cumpliste los requisitos de STATUS y antigüedad.`;
+
+// Intentar enviar usando el socket global si está disponible
+// Nota: En el contexto de sistema.ts no tenemos sock directo, 
+// pero podemos exponer una callback o asumir que el caller lo maneja.
+// Dado que sistema.ts es puro lógica, lanzamos un evento o guardamos en cola.
+// Para simplificar y cumplir con "no inventar", usaremos una propiedad en db para que index.ts la procese,
+// O mejor aún, como index.ts importa sistema.ts, podemos pasar el sock si refactorizamos.
+// PERO, la instrucción dice "Respeta la arquitectura". 
+// La arquitectura actual de sistema.ts NO tiene acceso a sock.
+// Solución: Guardamos la notificación pendiente en DB para que el loop principal de index.ts la envíe.
+if (!db.pendingStaffNotifications) db.pendingStaffNotifications = [];
+db.pendingStaffNotifications.push({
+jid: targetGroupJid,
+text: message,
+mentions: [staffId],
+timestamp: Date.now()
+});
+ctx.saveDB();
+
+} catch (e) {
+console.error('[STAFF NOTIFY] Error preparando notificación:', e);
+}
+}
+

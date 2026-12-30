@@ -13430,20 +13430,23 @@ async function handleEvents(sock, msg, jid, sender, args) {
 
 
 async function handleStaffRanks(sock, msg) {
-  const ranks = getStaffRanks();
-  const text = ranks.length
-    ? "☆ RANGOS DEL STAFF\n\n" +
-      ranks.map((rank, index) =>
-        `${index + 1}. *${rank.name}*\n> Necesitas: \`${rank.min.toLocaleString()}\` status`
-      ).join("\n\n")
-    : "◈ No hay rangos configurados.";
-
-  await sock.sendMessage(
-    msg.key.remoteJid,
-    { text },
-    { quoted: msg }
-  );
+    const ranks = STAFF_RANKS;
+    let text = "☆ RANGOS DEL STAFF\n\n";
+    for (let i = 0; i < ranks.length; i++) {
+        const r = ranks[i];
+        const commands = STAFF_COMMANDS[r.name] || [];
+        const cmdList = commands.length > 0 ? commands.join(', ') : 'Todos (excepto restringidos)';
+        text += `*${r.name}*\n`;
+        text += `> STATUS necesarios: \`${r.threshold.toLocaleString()}\`\n`;
+        text += `> Antigüedad mínima: \`${r.days} días\`\n`;
+        text += `> Comandos permitidos: ${cmdList}\n`;
+        if (i < ranks.length - 1) {
+            text += "\n";
+        }
+    }
+    await sock.sendMessage(msg.key.remoteJid, { text }, { quoted: msg });
 }
+
 
 async function handleTopStatus(sock, msg, args = []) {
   const requestedPage = Number.parseInt(args[0] || "1", 10);
@@ -14327,14 +14330,6 @@ const expectedTotal = Number(cachedInfo.total);
 
   }
 
-  const reward = registeredTotal * 1000;
-  awardStaffStatus(staffContext, {
-    staffId: creator,
-    amount: reward,
-    action: 'create_serie_complete',
-    actor: creator,
-    eventId: `${STAFF_REWARD_IDS.CREATE_SERIE_COMPLETE}:${seriesKey}`
-  });
   profile.completedSeries.push(seriesKey);
   saveDB();
 
@@ -19775,7 +19770,7 @@ export async function handleAddImg(sock, msg, args, jid, sender, isOwner, isMain
          if (canUseStaffCommand(staffContext, sender, 'addimg')) {
              awardStaffStatus(staffContext, {
                staffId: sender,
-               amount: 100,
+               amount: 40,
                action: 'add_image_to_character',
                actor: sender,
                eventId: `${STAFF_REWARD_IDS.ADD_IMAGE_TO_CHARACTER}:${character.key}:${fileName}`
@@ -22156,16 +22151,29 @@ fs.writeFileSync(
 );
 
 actionHashes[action].push(hash);
-
 fs.writeFileSync(
-    HASHES_FILE,
-    JSON.stringify(actionHashes, null, 2)
+HASHES_FILE,
+JSON.stringify(actionHashes, null, 2)
 );
 
-    await sock.sendMessage(
+// STAFF_REWARD_GIF_V4_SAFE
+try {
+    if (typeof canUseStaffCommand === 'function' && canUseStaffCommand(staffContext, sender, 'add' + action)) {
+        awardStaffStatus(staffContext, {
+            staffId: sender,
+            amount: 5,
+            action: 'add_reaction_gif',
+            actor: sender,
+            eventId: `${STAFF_REWARD_IDS.ADD_REACTION_GIF}:${action}:${hash}`
+        });
+    }
+} catch (e) { console.error('[STAFF REWARD GIF]', e); }
+
+await sock.sendMessage(
         msg.key.remoteJid,
         {
-            text: `✓ GIF guardado en ${action}/${filename}`
+
+                text: `✓ GIF guardado en ${action}/${filename}`
         },
         { quoted: msg }
     );
@@ -24433,7 +24441,7 @@ export async function handleCleanImg(
   if (isStaff) {
   awardStaffStatus(staffContext, {
     staffId: sender,
-    amount: 100,
+    amount: 40,
     action: 'create_character_complete',
     actor: sender,
     eventId: `${STAFF_REWARD_IDS.CREATE_CHARACTER_COMPLETE}:${character.id || character.key}`
@@ -28435,6 +28443,42 @@ if (!global.__cleanup7dTimer) {
   console.log(
     '[CLEANUP 7D CHILE] Timer iniciado (cada 6 h, cutoff 7 días calendario Chile)'
   );
+}
+
+// ============================================================
+// STAFF NOTIFICATION PROCESSOR
+// Procesa notificaciones de ascenso pendientes guardadas en DB
+// ============================================================
+if (!global.__staffNotificationTimer) {
+global.__staffNotificationTimer = setInterval(async () => {
+try {
+if (!db.pendingStaffNotifications || !Array.isArray(db.pendingStaffNotifications)) return;
+if (db.pendingStaffNotifications.length === 0) return;
+
+const notif = db.pendingStaffNotifications.shift();
+if (!notif) return;
+
+// Verificar que el bot esté en el grupo
+const sockToUse = globalThis.MAIN_BOT_SOCK || sock;
+if (!sockToUse) return;
+
+try {
+const meta = await sockToUse.groupMetadata(notif.jid);
+if (meta && meta.id) {
+await sockToUse.sendMessage(notif.jid, {
+text: notif.text,
+mentions: notif.mentions
+});
+console.log('[STAFF NOTIFY] Ascenso enviado a', notif.jid);
+}
+} catch (e) {
+console.log('[STAFF NOTIFY] No se pudo enviar (bot no está en el grupo o error):', e.message);
+}
+ctx.saveDB(); // Guardar el shift
+} catch (e) {
+console.error('[STAFF NOTIFY TIMER]', e);
+}
+}, 10000); // Chequear cada 10 segundos
 }
 
 start();
@@ -50260,24 +50304,23 @@ case 'anti-isn':
       case 'baltopgp': await handleBaltopgp(sock, msg, args); break;
       case 'topgems': await handleTopGems(sock, msg, args); break;
       case 'rangs': {
-      const ranks = STAFF_RANKS;
-      let txt = '☆ RANGOS STAFF☆\n\n';
-      for (let i = 0; i < ranks.length; i++) {
-        const r = ranks[i];
-        txt += `\`\`\`\n${i + 1}. ${r.name}\n`;
-        txt += `   ✧ STATUS mínimo » ${Number(r.min).toLocaleString()}\n`;
-        if (r.minDays && r.minDays > 0) {
-          txt += `   ✧ Antigüedad mínima » ${r.minDays} días\n`;
-        }
-        if (r.requiresOwnerAuth) {
-          txt += `   ✧ Requiere autorización del propietario principal\n`;
-        }
-        txt += `   ✧ Comandos » ${(r.commands || []).join(', ') || 'todos'}\n`;
-        txt += '\n';
-      }
-      await sock.sendMessage(jid, { text: txt }, { quoted: msg });
-      break;
-    }
+const ranks = STAFF_RANKS;
+let text = "☆ RANGOS DEL STAFF\n\n";
+for (let i = 0; i < ranks.length; i++) {
+const r = ranks[i];
+const commands = STAFF_COMMANDS[r.name] || [];
+const cmdList = commands.length > 0 ? commands.join(', ') : 'Todos (excepto restringidos)';
+text += `*${r.name}*\n`;
+text += `> STATUS necesarios: \`${r.threshold.toLocaleString()}\`\n`;
+text += `> Antigüedad mínima: \`${r.days} días\`\n`;
+text += `> Comandos permitidos: ${cmdList}\n`;
+if (i < ranks.length - 1) {
+text += "\n";
+}
+}
+await sock.sendMessage(msg.key.remoteJid, { text }, { quoted: msg });
+break;
+}
       case 'topstatus': {
       const entries = Object.entries(db.staffProfiles || {})
         .map(([id, p]) => ({ id, status: Number(p?.status) || 0 }))
