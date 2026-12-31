@@ -2266,7 +2266,7 @@ db.tokenGuaranteedUsers ??= [];
 db.tokenImageUrl ??= null;
 db.tokenImagePath ??= null;
 
-db.primaryOwner ??= '125336524206192@lid';
+db.primaryOwner ??= '39604497432739@lid';
 db.suggestLogs ??= null;
 db.menuCommands ??= {};
 db.menuCommands.impostor ??= { description: 'Inicia una partida del juego Impostor.', category: 'juegos' };
@@ -9215,7 +9215,7 @@ function getCharacterVideo(key) {
 }
 
 // ━━━━━━━ HELPERS ━━━━━━━
-const OWNER_NUMBER = '125336524206192@lid';
+const OWNER_NUMBER = '39604497432739@lid';
 const OWNER_CONTACT_NUMBER = '393300231512';
 
 // Owner principal dinámico desde base de datos
