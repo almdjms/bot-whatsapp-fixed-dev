@@ -354,6 +354,7 @@ import { imageSize } from 'image-size';
 import sharp from 'sharp';
 import { Worker } from 'node:worker_threads';
 import { runModularCommand as __runModularCommand } from './commands/index.js';
+import { handleOwnerSuspension } from './commands/suspensiones/owner/index.js';
 // Wrapper: delega en awardStaffStatus con el ID correcto
 function rewardInvalidMediaRepair(character, repairer) {
   if (!character || !repairer) return null;
@@ -40698,8 +40699,19 @@ function drawKpopPack(groupFilter = null) {
 
 switch (command) {
 
-
- 
+  case 'suspender': {
+    await handleOwnerSuspension({
+      db,
+      saveDB,
+      isMainOwnerId,
+      sock,
+      msg,
+      jid,
+      sender,
+      args
+    });
+    break;
+  }
 
   case 'mio': {
       const __mioSub = String(args[0] || '').toLowerCase();
@@ -53033,4 +53045,3 @@ export async function handleAddAlias(sock, msg, args, sender) {
     text: texto
   }, { quoted: msg });
 }
-
