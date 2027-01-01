@@ -1465,8 +1465,8 @@ function sincronizarBackupDatabase() {
       return true;
     }
 
-    if (datosActuales > datosBackup) {
-      console.log('[DATABASE BACKUP] Nuevo dato detectado: ' + datosBackup + ' -> ' + datosActuales);
+    if (datosActuales >= datosBackup) {
+      if (datosActuales > datosBackup) console.log('[DATABASE BACKUP] Nuevo dato detectado: ' + datosBackup + ' -> ' + datosActuales);
       return crearBackupDatabase();
     }
 
@@ -1499,17 +1499,16 @@ function crearBackupDatabase() {
         ? contarDatosDatabase(backupAnterior)
         : 0;
 
-    // Si el backup ya representa exactamente la misma cantidad,
-    // no escribimos nada innecesariamente.
+    const contenidoBackup =
+      JSON.stringify(databaseActual, null, 2);
+
+    // Solo se omite si el contenido es idéntico (gemas, XP, etc. incluidos)
     if (
       backupAnterior &&
-      datosActuales === datosBackup
+      JSON.stringify(backupAnterior, null, 2) === contenidoBackup
     ) {
       return true;
     }
-
-    const contenidoBackup =
-      JSON.stringify(databaseActual, null, 2);
 
     // Primero escribimos un archivo temporal.
     fs.writeFileSync(
@@ -1657,6 +1656,23 @@ function protegerDatabaseAlIniciar() {
 
 // Restauración/comprobación ANTES de cargar database.json.
 protegerDatabaseAlIniciar();
+
+// DB_HISTORIAL: copia cada 6 horas, conserva las últimas 28 (7 días)
+const DB_HISTORY_DIR = './backups-db';
+function guardarHistorialDatabase() {
+  try {
+    if (!leerDatabaseSegura(DB_FILE)) return;
+    fs.mkdirSync(DB_HISTORY_DIR, { recursive: true });
+    const fecha = new Date().toISOString().replace(/[:.]/g, '-');
+    fs.copyFileSync(DB_FILE, `${DB_HISTORY_DIR}/database-${fecha}.json`);
+    const copias = fs.readdirSync(DB_HISTORY_DIR).filter((f) => f.startsWith('database-')).sort();
+    for (const vieja of copias.slice(0, -28)) fs.unlinkSync(`${DB_HISTORY_DIR}/${vieja}`);
+  } catch (e) {
+    console.error('[DB HISTORIAL]', e);
+  }
+}
+guardarHistorialDatabase();
+setInterval(guardarHistorialDatabase, 6 * 60 * 60 * 1000);
 // ============================================================
 // STAFF_SYSTEM_V2 - inicialización + migración única
 // ============================================================
@@ -2215,7 +2231,11 @@ let db = {
 if (fs.existsSync(DB_FILE)) {
   try {
     db = { ...db, ...JSON.parse(fs.readFileSync(DB_FILE, 'utf-8')) };
-  } catch {}
+  } catch (e) {
+    // Arrancar vacío sobrescribiría los datos de los usuarios
+    console.error('[DATABASE] database.json está dañado. El bot se detiene para no borrarlo.', e);
+    process.exit(1);
+  }
 }
 
 db.maintenanceCommands ??= {};
@@ -3058,7 +3078,7 @@ function saveDB() {
   saveDBQueue = saveDBQueue
     .then(() =>
       fs.promises.writeFile(
-        DB_FILE,
+        DB_FILE + '.tmp',
         JSON.stringify(
           db,
           (key, value) => {
@@ -3070,6 +3090,7 @@ function saveDB() {
         )
       )
     )
+    .then(() => fs.promises.rename(DB_FILE + '.tmp', DB_FILE))
     .then(() => {
       sincronizarBackupDatabase();
     })
@@ -4931,6 +4952,7 @@ async function sendAnimatedEdit(sock, jid, msg, finalText) {
 
 // ━━━━━━━ GACHA LOCAL (CACHÉ Y NUEVO SISTEMA) ━━━━━━━
 let charactersCache = [];
+let ultimoTotalPersonajes = 0;
 
 let characterMap = new Map();
 let characterKeyMap = new Map();
@@ -4969,6 +4991,8 @@ function loadCharactersCache() {
     charactersCache = JSON.parse(
       fs.readFileSync(CHARACTERS_FILE, 'utf8')
     );
+    console.log('[CHARACTERS] Cargados del disco:', charactersCache.length);
+    ultimoTotalPersonajes = charactersCache.length;
 
     characterMap.clear();
     characterKeyMap.clear();
@@ -8432,11 +8456,16 @@ function nombresEquivalentesAddP(esperado, recibido) {
 
 
 function saveCharacters() {
+  const total = charactersCache.length;
+  if (total < ultimoTotalPersonajes) {
+    console.warn('[CHARACTERS] Se van a guardar menos personajes:', ultimoTotalPersonajes, '->', total, new Error().stack);
+  }
+  ultimoTotalPersonajes = total;
   saveCharactersQueue =
     saveCharactersQueue
       .then(() =>
         fs.promises.writeFile(
-          CHARACTERS_FILE,
+          CHARACTERS_FILE + '.tmp',
           JSON.stringify(
             charactersCache,
             null,
@@ -8444,6 +8473,7 @@ function saveCharacters() {
           )
         )
       )
+      .then(() => fs.promises.rename(CHARACTERS_FILE + '.tmp', CHARACTERS_FILE))
       .catch(console.error);
 }
 
