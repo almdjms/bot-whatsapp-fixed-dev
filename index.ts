@@ -354,6 +354,7 @@ import { imageSize } from 'image-size';
 import sharp from 'sharp';
 import { Worker } from 'node:worker_threads';
 import { runModularCommand as __runModularCommand } from './commands/index.js';
+import { createAddAnime } from './commands/gacha/addanime.js';
 // Wrapper: delega en awardStaffStatus con el ID correcto
 function rewardInvalidMediaRepair(character, repairer) {
   if (!character || !repairer) return null;
@@ -9127,6 +9128,16 @@ function loadSeries() {
 loadSeries();
 
 restaurarSeriesDesdeBackup();
+
+// /addanime: revisa las sugerencias pendientes
+const handleAddAnime = createAddAnime({
+  getSeries: () => seriesCache.values(),
+  getCharacters: () => charactersCache,
+  getSockets: () => [
+    globalThis.MAIN_BOT_SOCK || sock,
+    ...(globalThis.SUBBOT_SOCKETS?.values?.() || [])
+  ],
+});
 
 try {
   reconciliarSeries();
@@ -43694,6 +43705,9 @@ await handleSetRwpCooldown(
   args,
   sender
 );
+break;
+     case 'addanime':
+  await handleAddAnime(sock, msg, args, jid, sender);
 break;
      case 'rwp':
   await handleRwp(
