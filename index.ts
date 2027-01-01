@@ -280,6 +280,7 @@ import {
   waitForSocketOpen
 } from "./subbot-system/pairing.js";
 
+import { searchPinterest as searchPinImages, downloadPinImages } from './Descargas/pinterest.js';
 import { handleSay } from "./commands/utilidades/say.js";
 import NodeCache from '@cacheable/node-cache';
 import youtubeDl from 'youtube-dl-exec';
@@ -1165,10 +1166,6 @@ function getHdErrorMessage(error) {
   return 'No se pudo mejorar la imagen: ' +
     (error instanceof Error ? error.message : String(error));
 }
-import {
-  searchPinImages,
-  downloadPinImages
-} from './lib/pin-search.js';
 //import { startSecondary } from "./secondary";
 import {
   carsCache,
@@ -21638,217 +21635,6 @@ export async function handleWimage(
   );
 }
 
-export async function handlePinLegacy(
-  sock,
-  msg,
-  query
-){
-
-  const jid =
-    msg.key.remoteJid;
-
-  if (
-    !query ||
-    !query.trim()
-  ) {
-    return sock.sendMessage(
-      jid,
-      {
-        text:
-          '◈ Uso: /pin [búsqueda]'
-      },
-      {
-        quoted: msg
-      }
-    );
-  }
-
-  const search =
-    query.trim();
-
-  await sock.sendMessage(
-    jid,
-    {
-      text:
-        `🔎 Buscando en Pinterest: ${search}`
-    },
-    {
-      quoted: msg
-    }
-  );
-
-  try {
-
-    const response =
-      await axios.get(
-        `https://www.bing.com/images/search?q=${encodeURIComponent(`pinterest ${search}`)}&form=HDRSC2`,
-        {
-          timeout: 15000,
-          headers: {
-            'User-Agent':
-              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131 Safari/537.36',
-            'Accept-Language':
-              'es-ES,es;q=0.9,en;q=0.8'
-          }
-        }
-      );
-
-    const html =
-      String(response.data);
-
-    const candidates =
-      [
-        ...html.matchAll(
-          /class="iusc"[^>]+m="([^"]+)"/gi
-        )
-      ]
-        .map(match => {
-
-          try {
-            return JSON.parse(
-              match[1]
-                .replace(/&quot;/g, '"')
-                .replace(/&amp;/g, '&')
-            );
-          } catch (error) {
-            return null;
-          }
-
-        })
-        .filter(result =>
-          result &&
-          (
-            String(result.purl || '')
-              .includes('pinterest.com/pin') ||
-            String(result.murl || '')
-              .includes('i.pinimg.com')
-          )
-        )
-        .map(result => result.murl)
-        .filter(url =>
-          /^https?:\/\/.+\.(?:jpg|jpeg|png|webp)(?:\?.*)?$/i.test(url)
-        );
-
-    const imageUrls =
-      [
-        ...new Set(candidates)
-      ].slice(0, 20);
-
-    let sent =
-      0;
-
-    for (
-      const imageUrl of imageUrls
-    ) {
-
-      if (
-        sent >= 7
-      ) {
-        break;
-      }
-
-      try {
-
-        const image =
-          await axios.get(
-            imageUrl,
-            {
-              responseType:
-                'arraybuffer',
-              timeout: 15000,
-              maxContentLength:
-                10 * 1024 * 1024,
-              headers: {
-                'User-Agent':
-                  'Mozilla/5.0'
-              }
-            }
-          );
-
-        const contentType =
-          String(
-            image.headers['content-type'] ||
-            ''
-          ).split(';')[0].toLowerCase();
-
-        if (
-          !contentType.startsWith('image/')
-        ) {
-          continue;
-        }
-
-        await sock.sendMessage(
-          jid,
-          {
-            image:
-              Buffer.from(image.data),
-            caption:
-              sent === 0
-                ? `📌 Pinterest: ${search}`
-                : undefined,
-            mimetype:
-              contentType
-          },
-          {
-            quoted:
-              msg
-          }
-        );
-
-        sent++;
-
-      } catch (error) {
-
-        console.warn(
-          '⚠️ No se pudo descargar una imagen de Pinterest:',
-          error?.message || error
-        );
-
-      }
-
-    }
-
-    if (
-      !sent
-    ) {
-      return sock.sendMessage(
-        jid,
-        {
-          text:
-            '❌ No encontré imágenes disponibles para esa búsqueda.'
-        },
-        {
-          quoted: msg
-        }
-      );
-    }
-
-    console.log(
-      `📌 Pinterest: enviadas ${sent} imagen(es) para "${search}"`
-    );
-
-  } catch (error) {
-
-    console.error(
-      '❌ Error buscando imágenes en Pinterest:',
-      error
-    );
-
-    await sock.sendMessage(
-      jid,
-      {
-        text:
-          '❌ No se pudo realizar la búsqueda en Pinterest. Intenta nuevamente.'
-      },
-      {
-        quoted: msg
-      }
-    );
-
-  }
-
-}
-
 export async function handlePin(
   sock,
   msg,
@@ -21868,31 +21654,31 @@ export async function handlePin(
     );
   }
 
-  const result =
-    await searchPinImages(query);
+  const search = query.trim();
 
-  if (!result.urls.length) {
+  const imageUrl =
+    await searchPinImages(search);
+
+  if (!imageUrl) {
     return sock.sendMessage(
       jid,
       {
         text:
-          '❌ No encontré imágenes seguras para esa búsqueda.'
+          `❌ No encontré imágenes en Pinterest para: *${search}*`
       },
       { quoted: msg }
     );
   }
 
-  const images =
-    await downloadPinImages(
-      result.urls.slice(0, 1)
-    );
+  const buffers =
+    await downloadPinImages(imageUrl, 1);
 
-  if (!images.length) {
+  if (!buffers.length) {
     return sock.sendMessage(
       jid,
       {
         text:
-          '❌ Los proveedores no devolvieron imágenes disponibles.'
+          '⚠️ No se pudo descargar la imagen de Pinterest.'
       },
       { quoted: msg }
     );
@@ -21901,9 +21687,8 @@ export async function handlePin(
   await sock.sendMessage(
     jid,
     {
-      image: images[0].buffer,
-      caption:
-        `📌 Resultado para: ${result.query}`
+      image: buffers[0],
+      caption: `📌 *Pinterest:* ${search}`
     },
     { quoted: msg }
   );
@@ -44363,7 +44148,7 @@ async function handleKjs(sock, msg, sender, args) {
         break;
       }
 
-      case "delcar": {
+case "delcar": {
 
   const isStaff =
     isMainOwnerId(sender) ||
@@ -53074,3 +52859,5 @@ export async function handleAddAlias(sock, msg, args, sender) {
     text: texto
   }, { quoted: msg });
 }
+
+/** Descarga una URL de imagen y devuelve el Buffer (para enviar por WhatsApp) */
