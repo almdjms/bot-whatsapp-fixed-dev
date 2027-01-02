@@ -280,7 +280,7 @@ import {
   waitForSocketOpen
 } from "./subbot-system/pairing.js";
 
-import { searchPinterest as searchPinImages, downloadPinImages } from './Descargas/pinterest.js';
+import { searchPinterest as searchPinImages, downloadPinImages } from './commands/Descargas/pinterest.js';
 import { handleSay } from "./commands/utilidades/say.js";
 import NodeCache from '@cacheable/node-cache';
 import youtubeDl from 'youtube-dl-exec';
