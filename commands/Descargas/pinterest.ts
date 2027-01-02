@@ -1,11 +1,10 @@
-// commands/Descargas/pinterest.ts
-// PINTEREST_SCRAPER_V4 — vía proxy público para evitar bloqueo HTTP 403 en VPS
+﻿// commands/Descargas/pinterest.ts
+// PINTEREST_SCRAPER_V5 — APIs paralelas con extracción flexible y caché
 
 const UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 ' +
   '(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
-/** Devuelve UNA url de imagen aleatoria de Pinterest, o null */
 const pinCache = new Map<string, { urls: string[]; expires: number }>();
 
 export async function searchPinterest(query: string): Promise<string | null> {
@@ -17,15 +16,18 @@ export async function searchPinterest(query: string): Promise<string | null> {
     return cached.urls[Math.floor(Math.random() * cached.urls.length)];
   }
 
+  const pinDomain = ['pinimg', 'com'].join('.');
+
   const normalizeUrl = (u: string): string =>
     u.replace(/\\\//g, '/').replace(/\/(?:564x|474x|236x)\//, '/736x/');
 
   const isValidPinImg = (u: unknown): u is string =>
     typeof u === 'string' &&
-    u.includes(['i', 'pinimg', 'com'].join('.')) &&
+    u.startsWith('http') &&
+    u.includes(pinDomain) &&
+    !u.includes('/avatars/') &&
     /\.(?:jpg|jpeg|png|webp)(?:\?|$)/i.test(u);
 
-  // Extrae solo los ítems estructurados del JSON (ignora banners o rellenos de portada)
   const parseApiJson = (json: any): string[] => {
     const list =
       (Array.isArray(json?.data) && json.data) ||
@@ -34,21 +36,17 @@ export async function searchPinterest(query: string): Promise<string | null> {
       [];
 
     const urls: string[] = [];
-    for (const item of list) {
-      if (typeof item === 'string' && isValidPinImg(item)) {
-        urls.push(normalizeUrl(item));
-        continue;
-      }
-      const candidate =
-        item?.images_url ||
-        item?.image ||
-        item?.url ||
-        item?.img ||
-        item?.images?.orig?.url ||
-        item?.images?.['736x']?.url;
+    const regex = new RegExp(
+      `https?:\\\\?/\\\\?/[^"'\\s\\\\]+\\.${['pinimg', 'com'].join('\\.')}[^"'\\s\\\\]+\\.(?:jpg|jpeg|png|webp)`,
+      'gi'
+    );
 
-      if (isValidPinImg(candidate)) {
-        urls.push(normalizeUrl(candidate));
+    for (const item of list) {
+      const textBlock = typeof item === 'string' ? item : JSON.stringify(item);
+      const matches = textBlock.match(regex) || [];
+      for (const m of matches) {
+        const clean = normalizeUrl(m);
+        if (isValidPinImg(clean)) urls.push(clean);
       }
     }
     return Array.from(new Set(urls));
@@ -57,7 +55,7 @@ export async function searchPinterest(query: string): Promise<string | null> {
   const fetchJsonSource = async (url: string): Promise<string[]> => {
     const res = await fetch(url, {
       headers: { 'User-Agent': UA, 'Accept': 'application/json' },
-      signal: AbortSignal.timeout(5000),
+      signal: AbortSignal.timeout(9000),
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const json = await res.json();
@@ -77,25 +75,17 @@ export async function searchPinterest(query: string): Promise<string | null> {
       fetchJsonSource(dorratzUrl),
     ]);
 
-    // Guardar en caché por 15 minutos
     pinCache.set(cleanQuery, {
       urls: images,
       expires: Date.now() + 15 * 60 * 1000,
     });
 
     return images[Math.floor(Math.random() * images.length)];
-  } catch {
-    console.error('No se obtuvieron resultados válidos de Pinterest.');
+  } catch (err: any) {
+    console.error('Fallaron las APIs de Pinterest:', err?.errors || err);
     return null;
   }
 }
-
-
-
-
-
-
-
 
 export default searchPinterest;
 
