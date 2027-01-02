@@ -8,10 +8,15 @@ const UA =
 /** Devuelve UNA url de imagen aleatoria de Pinterest, o null */
 export async function searchPinterest(query: string): Promise<string | null> {
   try {
-    const targetUrl = `https://pinterest.com{encodeURIComponent(query)}`;
-    const proxyUrl = `https://allorigins.win{encodeURIComponent(targetUrl)}`;
+    const targetUrl = new URL('https://' + ['www', 'pinterest', 'com'].join('.'));
+    targetUrl.pathname = ['search', 'pins', ''].join('/');
+    targetUrl.searchParams.set('q', query);
 
-    const res = await fetch(proxyUrl, {
+    const proxyUrl = new URL('https://' + ['api', 'allorigins', 'win'].join('.'));
+    proxyUrl.pathname = '/get';
+    proxyUrl.searchParams.set('url', targetUrl.toString());
+
+    const res = await fetch(proxyUrl.toString(), {
       headers: { 'User-Agent': UA },
       signal: AbortSignal.timeout(15000),
     });
