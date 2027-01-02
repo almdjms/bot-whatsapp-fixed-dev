@@ -11,52 +11,73 @@ const pinCache = new Map<string, { urls: string[]; expires: number }>();
 export async function searchPinterest(query: string): Promise<string | null> {
   const cleanQuery = query.trim().toLowerCase();
 
-  // 1. Revisar caché (responde en 0 ms y evita bloqueos por peticiones repetidas)
+  // 1. Revisar caché (responde al instante)
   const cached = pinCache.get(cleanQuery);
   if (cached && cached.expires > Date.now() && cached.urls.length > 0) {
     return cached.urls[Math.floor(Math.random() * cached.urls.length)];
   }
 
-  const imgHost = ['i', 'pinimg', 'com'].join('\\.');
-  const regex = new RegExp(
-    `https://${imgHost}/(?:originals|1200x|736x|564x|474x|236x)/[a-zA-Z0-9/_-]+\\.(?:jpg|jpeg|png|webp)`,
-    'g'
-  );
+  const normalizeUrl = (u: string): string =>
+    u.replace(/\\\//g, '/').replace(/\/(?:564x|474x|236x)\//, '/736x/');
 
-  const extractImages = (text: string): string[] => {
-    const clean = text.replace(/\\\//g, '/').replace(/&amp;/g, '&');
-    const matches = clean.match(regex) || [];
-    return Array.from(new Set(matches)).map((u) =>
-      u.replace(/\/(?:564x|474x|236x)\//, '/736x/')
-    );
+  const isValidPinImg = (u: unknown): u is string =>
+    typeof u === 'string' &&
+    u.includes('https://pinimg.com') &&
+    /\.(?:jpg|jpeg|png|webp)(?:\?|$)/i.test(u);
+
+  // Extrae solo los ítems estructurados del JSON (ignora banners o rellenos de portada)
+  const parseApiJson = (json: any): string[] => {
+    const list =
+      (Array.isArray(json?.data) && json.data) ||
+      (Array.isArray(json?.result) && json.result) ||
+      (Array.isArray(json?.results) && json.results) ||
+      [];
+
+    const urls: string[] = [];
+    for (const item of list) {
+      if (typeof item === 'string' && isValidPinImg(item)) {
+        urls.push(normalizeUrl(item));
+        continue;
+      }
+      const candidate =
+        item?.images_url ||
+        item?.image ||
+        item?.url ||
+        item?.img ||
+        item?.images?.orig?.url ||
+        item?.images?.['736x']?.url;
+
+      if (isValidPinImg(candidate)) {
+        urls.push(normalizeUrl(candidate));
+      }
+    }
+    return Array.from(new Set(urls));
   };
 
-  // Helper para consultar una fuente con timeout rápido de 5 segundos
-  const fetchSource = async (url: string): Promise<string[]> => {
+  const fetchJsonSource = async (url: string): Promise<string[]> => {
     const res = await fetch(url, {
-      headers: { 'User-Agent': UA, 'Accept': 'application/json, text/html, */*' },
+      headers: { 'User-Agent': UA, 'Accept': 'application/json' },
       signal: AbortSignal.timeout(5000),
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const body = await res.text();
-    const imgs = extractImages(body);
-    if (imgs.length === 0) throw new Error('Sin imágenes');
+    const json = await res.json();
+    const imgs = parseApiJson(json);
+    if (imgs.length === 0) throw new Error('Sin resultados estructurados');
     return imgs;
   };
 
-  // 2. Consultar en paralelo APIs públicas de bots + Bing (gana la más rápida)
   const siputzxUrl = `https://${['api', 'siputzx', 'my', 'id'].join('.')}/api/s/pinterest?query=${encodeURIComponent(query)}`;
   const deliriusUrl = `https://${['delirius-apiofc', 'vercel', 'app'].join('.')}/search/pinterest?text=${encodeURIComponent(query)}`;
   const dorratzUrl = `https://${['api', 'dorratz', 'com'].join('.')}/v2/pinterest?q=${encodeURIComponent(query)}`;
 
   try {
     const images = await Promise.any([
-      fetchSource(siputzxUrl),
-      fetchSource(deliriusUrl),
-      fetchSource(dorratzUrl),
+      fetchJsonSource(siputzxUrl),
+      fetchJsonSource(deliriusUrl),
+      fetchJsonSource(dorratzUrl),
     ]);
 
-    // Guardar todas las imágenes en caché por 15 minutos
+    // Guardar en caché por 15 minutos
     pinCache.set(cleanQuery, {
       urls: images,
       expires: Date.now() + 15 * 60 * 1000,
@@ -64,10 +85,13 @@ export async function searchPinterest(query: string): Promise<string | null> {
 
     return images[Math.floor(Math.random() * images.length)];
   } catch {
-    console.error('Todas las fuentes de Pinterest fallaron o tardaron demasiado.');
+    console.error('No se obtuvieron resultados válidos de Pinterest.');
     return null;
   }
 }
+
+
+
 
 
 
