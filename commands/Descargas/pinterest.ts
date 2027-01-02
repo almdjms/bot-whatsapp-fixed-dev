@@ -6,109 +6,69 @@ const UA =
   '(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
 /** Devuelve UNA url de imagen aleatoria de Pinterest, o null */
+const pinCache = new Map<string, { urls: string[]; expires: number }>();
+
 export async function searchPinterest(query: string): Promise<string | null> {
+  const cleanQuery = query.trim().toLowerCase();
+
+  // 1. Revisar caché (responde en 0 ms y evita bloqueos por peticiones repetidas)
+  const cached = pinCache.get(cleanQuery);
+  if (cached && cached.expires > Date.now() && cached.urls.length > 0) {
+    return cached.urls[Math.floor(Math.random() * cached.urls.length)];
+  }
+
   const imgHost = ['i', 'pinimg', 'com'].join('\\.');
   const regex = new RegExp(
     `https://${imgHost}/(?:originals|1200x|736x|564x|474x|236x)/[a-zA-Z0-9/_-]+\\.(?:jpg|jpeg|png|webp)`,
     'g'
   );
 
-  const extractValidImages = (rawText: string): string[] => {
-    const clean = rawText
-      .replace(/\\\//g, '/')
-      .replace(/&amp;/g, '&')
-      .replace(/%2F/gi, '/')
-      .replace(/%3A/gi, ':');
+  const extractImages = (text: string): string[] => {
+    const clean = text.replace(/\\\//g, '/').replace(/&amp;/g, '&');
     const matches = clean.match(regex) || [];
-    return Array.from(new Set(matches)).map((url) =>
-      url.replace(/\/(?:564x|474x|236x)\//, '/736x/')
+    return Array.from(new Set(matches)).map((u) =>
+      u.replace(/\/(?:564x|474x|236x)\//, '/736x/')
     );
   };
 
-  // 1. Intento 1: Bing Imágenes con paginación dinámica para evitar caché/bloqueo
-  try {
-    const bingUrl = new URL('https://' + ['www', 'bing', 'com'].join('.'));
-    bingUrl.pathname = ['images', 'async'].join('/');
-    bingUrl.searchParams.set('q', `site:pinterest.com ${query}`);
-    bingUrl.searchParams.set('first', String(Math.floor(Math.random() * 10) + 1));
-    bingUrl.searchParams.set('count', '35');
-    bingUrl.searchParams.set('mmasync', '1');
+  // Helper para consultar una fuente con timeout rápido de 5 segundos
+  const fetchSource = async (url: string): Promise<string[]> => {
+    const res = await fetch(url, {
+      headers: { 'User-Agent': UA, 'Accept': 'application/json, text/html, */*' },
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const body = await res.text();
+    const imgs = extractImages(body);
+    if (imgs.length === 0) throw new Error('Sin imágenes');
+    return imgs;
+  };
 
-    const res = await fetch(bingUrl.toString(), {
-      headers: {
-        'User-Agent': UA,
-        'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-        'Accept-Language': 'es-CL,es;q=0.9,en;q=0.8',
-        'Referer': 'https://' + ['www', 'bing', 'com'].join('.') + '/',
-      },
-      signal: AbortSignal.timeout(8000),
+  // 2. Consultar en paralelo APIs públicas de bots + Bing (gana la más rápida)
+  const siputzxUrl = `https://${['api', 'siputzx', 'my', 'id'].join('.')}/api/s/pinterest?query=${encodeURIComponent(query)}`;
+  const deliriusUrl = `https://${['delirius-apiofc', 'vercel', 'app'].join('.')}/search/pinterest?text=${encodeURIComponent(query)}`;
+  const dorratzUrl = `https://${['api', 'dorratz', 'com'].join('.')}/v2/pinterest?q=${encodeURIComponent(query)}`;
+
+  try {
+    const images = await Promise.any([
+      fetchSource(siputzxUrl),
+      fetchSource(deliriusUrl),
+      fetchSource(dorratzUrl),
+    ]);
+
+    // Guardar todas las imágenes en caché por 15 minutos
+    pinCache.set(cleanQuery, {
+      urls: images,
+      expires: Date.now() + 15 * 60 * 1000,
     });
 
-    if (res.ok) {
-      const images = extractValidImages(await res.text());
-      if (images.length > 0) {
-        return images[Math.floor(Math.random() * images.length)];
-      }
-    }
-  } catch {}
-
-  // 2. Intento 2: Yahoo Imágenes (muy estable en servidores VPS)
-  try {
-    const yahooUrl = new URL('https://' + ['images', 'search', 'yahoo', 'com'].join('.'));
-    yahooUrl.pathname = ['search', 'images'].join('/');
-    yahooUrl.searchParams.set('p', `site:pinterest.com ${query}`);
-
-    const res = await fetch(yahooUrl.toString(), {
-      headers: {
-        'User-Agent': UA,
-        'Accept-Language': 'es-ES,es;q=0.9',
-      },
-      signal: AbortSignal.timeout(8000),
-    });
-
-    if (res.ok) {
-      const images = extractValidImages(await res.text());
-      if (images.length > 0) {
-        return images[Math.floor(Math.random() * images.length)];
-      }
-    }
-  } catch {}
-
-  // 3. Intento 3: DuckDuckGo Imágenes (extracción amplia de vqd)
-  try {
-    const ddgBase = 'https://' + ['duckduckgo', 'com'].join('.');
-    const tokenRes = await fetch(`${ddgBase}/?q=${encodeURIComponent(query)}&iax=images&ia=images`, {
-      headers: { 'User-Agent': UA },
-      signal: AbortSignal.timeout(8000),
-    });
-    const tokenHtml = await tokenRes.text();
-    const vqdMatch = tokenHtml.match(/vqd=([0-9-]+)/) || tokenHtml.match(/vqd["']?\s*[:=]\s*["']([^"']+)["']/);
-
-    if (vqdMatch?.[1]) {
-      const ddgApi = new URL(ddgBase);
-      ddgApi.pathname = '/i.js';
-      ddgApi.searchParams.set('l', 'wt-wt');
-      ddgApi.searchParams.set('o', 'json');
-      ddgApi.searchParams.set('q', `site:pinterest.com ${query}`);
-      ddgApi.searchParams.set('vqd', vqdMatch[1]);
-
-      const ddgRes = await fetch(ddgApi.toString(), {
-        headers: { 'User-Agent': UA, 'Referer': `${ddgBase}/` },
-        signal: AbortSignal.timeout(8000),
-      });
-      if (ddgRes.ok) {
-        const images = extractValidImages(await ddgRes.text());
-        if (images.length > 0) {
-          return images[Math.floor(Math.random() * images.length)];
-        }
-      }
-    }
-  } catch (error: any) {
-    console.error('Error en searchPinterest:', error?.message || error);
+    return images[Math.floor(Math.random() * images.length)];
+  } catch {
+    console.error('Todas las fuentes de Pinterest fallaron o tardaron demasiado.');
+    return null;
   }
-
-  return null;
 }
+
 
 
 
