@@ -1,5 +1,5 @@
-// commands/pinterest.ts
-// PINTEREST_SCRAPER_V2 — scrapea el buscador interno de Pinterest
+// commands/Descargas/pinterest.ts
+// PINTEREST_SCRAPER_V3 — scrapea el buscador interno de Pinterest
 
 const UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 ' +
@@ -28,24 +28,27 @@ export async function searchPinterest(query: string): Promise<string | null> {
     const csrfCookie = cookiePairs.find((c) => c.startsWith('csrftoken='));
     const csrfToken = csrfCookie ? csrfCookie.split('=')[1] : '';
 
-    // 2. Parámetros de búsqueda
-    const data = JSON.stringify({
-      options: { query, scope: 'pins', rs: 'typed' },
-      context: {},
-    });
+    // 2. Armar la URL de forma segura con URLSearchParams
+       const sourcePath = `/search/pins/?q=${encodeURIComponent(query)}`;
+    const searchUrl = new URL('https://www.pinterest.com');
+    searchUrl.pathname = ['resource', 'BaseSearchResource', 'get', ''].join('/');
 
-    const sourceUrl = encodeURIComponent(`/search/pins/?q=${encodeURIComponent(query)}`);
-    
-    // ✅ RUTA COMPLETA AL ENDPOINT INTERNO
-    const url = `https://pinterest.com{sourceUrl}&data=${encodeURIComponent(data)}`;
+    searchUrl.searchParams.set('source_url', sourcePath);
+    searchUrl.searchParams.set(
+      'data',
+      JSON.stringify({
+        options: { query, scope: 'pins', rs: 'typed' },
+        context: {},
+      })
+    );
 
     // 3. Consultar el buscador interno
-    const res = await fetch(url, {
+    const res = await fetch(searchUrl.toString(), {
       headers: {
         'User-Agent': UA,
         'X-Requested-With': 'XMLHttpRequest',
         'X-Pinterest-AppState': 'active',
-        'X-Pinterest-Source-Url': `/search/pins/?q=${encodeURIComponent(query)}`,
+        'X-Pinterest-Source-Url': sourcePath,
         ...(csrfToken ? { 'X-CSRFToken': csrfToken } : {}),
         'Accept': 'application/json, text/javascript, */*; q=0.01',
         'Cookie': cookies,
