@@ -1,5 +1,5 @@
 // commands/pinterest.ts
-// PINTEREST_SCRAPER_V1 — scrapea el buscador interno de Pinterest
+// PINTEREST_SCRAPER_V2 — scrapea el buscador interno de Pinterest
 
 const UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 ' +
@@ -8,21 +8,25 @@ const UA =
 /** Devuelve UNA url de imagen aleatoria de Pinterest, o null */
 export async function searchPinterest(query: string): Promise<string | null> {
   try {
-    // 1. Cookies de sesión iniciales
+    // 1. Obtener cookies iniciales
     const initRes = await fetch('https://pinterest.com', {
       headers: { 'User-Agent': UA },
     });
 
-    // getSetCookie() no está en todos los runtimes/tipos → fallback
     const rawCookies: string[] =
       typeof (initRes.headers as any).getSetCookie === 'function'
         ? (initRes.headers as any).getSetCookie()
         : (initRes.headers.get('set-cookie') || '').split(/,(?=[^;]+=)/);
 
-    const cookies = rawCookies
-      .map((c: string) => c.split(';')[0])
-      .filter(Boolean)
-      .join('; ');
+    const cookiePairs = rawCookies
+      .map((c: string) => c.split(';')[0].trim())
+      .filter(Boolean);
+
+    const cookies = cookiePairs.join('; ');
+
+    // Extraer csrftoken si existe para evitar rechazo de Pinterest
+    const csrfCookie = cookiePairs.find((c) => c.startsWith('csrftoken='));
+    const csrfToken = csrfCookie ? csrfCookie.split('=')[1] : '';
 
     // 2. Parámetros de búsqueda
     const data = JSON.stringify({
@@ -31,21 +35,27 @@ export async function searchPinterest(query: string): Promise<string | null> {
     });
 
     const sourceUrl = encodeURIComponent(`/search/pins/?q=${encodeURIComponent(query)}`);
-
-    // ⚠️ FIX: faltaba el `$` antes de {sourceUrl}
-    const url = `https://pinterest.com${sourceUrl}&data=${encodeURIComponent(data)}`;
+    
+    // ✅ RUTA COMPLETA AL ENDPOINT INTERNO
+    const url = `https://pinterest.com{sourceUrl}&data=${encodeURIComponent(data)}`;
 
     // 3. Consultar el buscador interno
     const res = await fetch(url, {
       headers: {
         'User-Agent': UA,
         'X-Requested-With': 'XMLHttpRequest',
+        'X-Pinterest-AppState': 'active',
+        'X-Pinterest-Source-Url': `/search/pins/?q=${encodeURIComponent(query)}`,
+        ...(csrfToken ? { 'X-CSRFToken': csrfToken } : {}),
         'Accept': 'application/json, text/javascript, */*; q=0.01',
         'Cookie': cookies,
       },
     });
 
-    if (!res.ok) return null;
+    if (!res.ok) {
+      console.error(`Pinterest HTTP ${res.status}`);
+      return null;
+    }
 
     const json: any = await res.json();
     const results = json?.resource_response?.data?.results || [];
@@ -92,10 +102,7 @@ export async function downloadPinImages(
   for (const u of urls) {
     try {
       const res = await fetch(u, {
-        headers: {
-          'User-Agent':
-            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
-        },
+        headers: { 'User-Agent': UA },
         signal: AbortSignal.timeout(15000),
       });
       if (!res.ok) continue;
