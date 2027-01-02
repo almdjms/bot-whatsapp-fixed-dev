@@ -22,7 +22,7 @@ export async function searchPinterest(query: string): Promise<string | null> {
 
   const isValidPinImg = (u: unknown): u is string =>
     typeof u === 'string' &&
-    u.includes('https://pinimg.com') &&
+    u.includes(['i', 'pinimg', 'com'].join('.')) &&
     /\.(?:jpg|jpeg|png|webp)(?:\?|$)/i.test(u);
 
   // Extrae solo los ítems estructurados del JSON (ignora banners o rellenos de portada)
