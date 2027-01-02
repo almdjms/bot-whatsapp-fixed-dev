@@ -58,4 +58,36 @@ export async function searchPinterest(query) {
     }
 }
 export default searchPinterest;
+export async function downloadPinImages(urlOrQuery, count = 1) {
+    const isUrl = /^https?:\/\//i.test(urlOrQuery);
+    const urls = [];
+    if (isUrl) {
+        urls.push(urlOrQuery);
+    }
+    else {
+        for (let i = 0; i < count; i++) {
+            const u = await searchPinterest(urlOrQuery);
+            if (u)
+                urls.push(u);
+        }
+    }
+    const buffers = [];
+    for (const u of urls) {
+        try {
+            const res = await fetch(u, {
+                headers: {
+                    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+                },
+                signal: AbortSignal.timeout(15000),
+            });
+            if (!res.ok)
+                continue;
+            const buf = Buffer.from(await res.arrayBuffer());
+            if (buf.length > 1000)
+                buffers.push(buf);
+        }
+        catch { }
+    }
+    return buffers;
+}
 //# sourceMappingURL=pinterest.js.map
